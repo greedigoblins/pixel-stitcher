@@ -11,6 +11,19 @@ DEFAULT_SIZE_MM = 160.0
 MAX_THREADS = 10
 EMPTY = -1
 
+FILL_BLOCK = "block"
+FILL_TATAMI = "tatami"
+FILL_SATIN = "satin"
+FILL_LONG = "long"
+FILL_DXP = "dxp"
+FILL_LABELS = {
+    FILL_BLOCK: "Block",
+    FILL_TATAMI: "Tatami",
+    FILL_SATIN: "Satin",
+    FILL_LONG: "Long stitch",
+    FILL_DXP: "DXP",
+}
+
 # Back-compat alias
 GRID = MAX_GRID
 
@@ -54,6 +67,7 @@ class Project(BaseModel):
     outline_grid: bool = False
     # Which thread slot (0-based) supplies color for the optional grid outline needle.
     outline_slot: int = 0
+    fill: str = FILL_BLOCK
 
     @field_validator("size_mm")
     @classmethod
@@ -68,6 +82,14 @@ class Project(BaseModel):
         if value < 0 or value >= MAX_THREADS:
             raise ValueError(f"outline_slot must be between 0 and {MAX_THREADS - 1}")
         return value
+
+    @field_validator("fill")
+    @classmethod
+    def normalize_fill(cls, value: str) -> str:
+        v = (value or FILL_BLOCK).strip().lower()
+        if v not in FILL_LABELS:
+            raise ValueError(f"fill must be one of {', '.join(FILL_LABELS)}")
+        return v
 
     @field_validator("width", "height")
     @classmethod

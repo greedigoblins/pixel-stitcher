@@ -68,6 +68,16 @@
           <span>Size mm</span>
           <input id="size-mm" type="number" min="{{ min_size }}" max="{{ max_size }}" step="1" value="{{ default_size }}" />
         </label>
+        <label class="field inline">
+          <span>Fill</span>
+          <select id="fill-type" aria-label="Stitch fill">
+            <option value="block" selected>Block (default)</option>
+            <option value="tatami">Tatami</option>
+            <option value="satin">Satin</option>
+            <option value="long">Long stitch</option>
+            <option value="dxp">DXP</option>
+          </select>
+        </label>
         <span id="cell-mm" class="meta"></span>
       </div>
       <div class="canvas-wrap">
@@ -83,23 +93,29 @@
       </div>
       <h2>Stitch simulation</h2>
       <p class="hint">Plays the same path the DST will send to the machine.</p>
-      <div class="sim-wrap">
-        <canvas id="sim" width="320" height="320" aria-label="Stitch path simulation"></canvas>
+      <div id="sim-home">
+        <div id="sim-stage">
+          <div class="sim-wrap">
+            <canvas id="sim" width="320" height="320" aria-label="Stitch path simulation"></canvas>
+          </div>
+          <div class="sim-controls">
+            <button type="button" id="sim-play" class="primary">Play</button>
+            <button type="button" id="sim-pause" class="ghost">Pause</button>
+            <button type="button" id="sim-restart" class="ghost">Restart</button>
+            <button type="button" id="sim-expand" class="ghost">Expand</button>
+            <label class="field inline">
+              <span>Speed</span>
+              <input id="sim-speed" type="range" min="1" max="40" step="1" value="12" />
+              <span id="sim-speed-val" class="meta mono">12</span>
+            </label>
+            <label class="field inline check">
+              <input id="sim-jumps" type="checkbox" checked />
+              <span>Show jumps</span>
+            </label>
+          </div>
+          <p id="sim-status" class="meta"></p>
+        </div>
       </div>
-      <div class="sim-controls">
-        <button type="button" id="sim-play" class="primary">Play</button>
-        <button type="button" id="sim-pause" class="ghost">Pause</button>
-        <button type="button" id="sim-restart" class="ghost">Restart</button>
-        <label class="field inline">
-          <span>Speed</span>
-          <input id="sim-speed" type="range" min="1" max="40" step="1" value="12" />
-        </label>
-        <label class="field inline check">
-          <input id="sim-jumps" type="checkbox" checked />
-          <span>Show jumps</span>
-        </label>
-      </div>
-      <p id="sim-status" class="meta"></p>
       <h2>Machine setup</h2>
       <div id="setup-table" class="setup-table"></div>
       <p id="stats" class="meta"></p>
@@ -135,6 +151,8 @@
       </footer>
     </form>
   </dialog>
+
+  <dialog id="sim-expand-dialog" aria-label="Stitch simulation"></dialog>
 
   <script>
     window.PIXEL_STITCHER = {

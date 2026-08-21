@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .models import Project, cell_mm, outline_hex, outline_thread_name
+from .models import FILL_LABELS, Project, cell_mm, outline_hex, outline_thread_name
 from .stitch_engine import build_pattern
 
 # A4 @ 150 DPI
@@ -122,6 +122,7 @@ def render_setup_pdf(project: Project) -> bytes:
     meta = (
         f"Size: {project.size_mm:.0f} × {project.size_mm:.0f} mm  ·  "
         f"{cell:.2f} mm/pixel  ·  {project.width}×{project.height} grid  ·  "
+        f"Fill: {FILL_LABELS.get(project.fill, project.fill)}  ·  "
         f"{stitch_count:,} stitches  ·  {len(needles)} needle(s)"
     )
     draw.text((MARGIN, y), meta, fill=(90, 90, 90), font=small)

@@ -58,6 +58,7 @@ def export_stats(project: Project) -> dict:
         "cell_mm": project.size_mm / project.width,
         "outline_grid": project.outline_grid,
         "outline_slot": project.outline_slot + 1,
+        "fill": project.fill,
     }
 
 

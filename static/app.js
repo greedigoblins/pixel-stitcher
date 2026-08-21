@@ -2,7 +2,7 @@
   const EMPTY = -1;
   const cfg = window.PIXEL_STITCHER;
 
-  /** @type {{name:string,width:number,height:number,size_mm:number,palette:Array<{hex:string,name:string}>,pixels:number[][]}} */
+  /** @type {{name:string,width:number,height:number,size_mm:number,fill:string,palette:Array<{hex:string,name:string}>,pixels:number[][]}} */
   let project = null;
   let selectedThread = 0;
   let eraseMode = false;
@@ -32,14 +32,20 @@
   const resetGridBtn = document.getElementById("btn-reset-grid");
   const outlineGrid = document.getElementById("outline-grid");
   const outlineSlot = document.getElementById("outline-slot");
+  const fillSelect = document.getElementById("fill-type");
   const simCanvas = document.getElementById("sim");
   const simCtx = simCanvas.getContext("2d");
   const simStatus = document.getElementById("sim-status");
   const simSpeed = document.getElementById("sim-speed");
+  const simSpeedVal = document.getElementById("sim-speed-val");
   const simJumps = document.getElementById("sim-jumps");
   const simPlayBtn = document.getElementById("sim-play");
   const simPauseBtn = document.getElementById("sim-pause");
   const simRestartBtn = document.getElementById("sim-restart");
+  const simExpandBtn = document.getElementById("sim-expand");
+  const simHome = document.getElementById("sim-home");
+  const simStage = document.getElementById("sim-stage");
+  const simExpandDialog = document.getElementById("sim-expand-dialog");
 
   /** @type {{points:Array, colors:string[], bounds:object, stitch_count:number}|null} */
   let simData = null;
@@ -93,6 +99,19 @@
     return res;
   }
 
+  const FILLS = ["block", "tatami", "satin", "long", "dxp"];
+
+  function clampFill(value) {
+    const v = (value || "block").toLowerCase();
+    return FILLS.includes(v) ? v : "block";
+  }
+
+  function syncFillControl() {
+    const fill = clampFill(project.fill);
+    project.fill = fill;
+    fillSelect.value = fill;
+  }
+
   function gridN() {
     return project ? project.width : cfg.defaultGrid;
   }
@@ -132,6 +151,7 @@
     warningEl.hidden = true;
     clearHistory();
     syncGridLabel();
+    syncFillControl();
     syncOutlineControls();
     renderThreads();
     drawGrid();
@@ -190,6 +210,7 @@
     project.size_mm = size;
     project.outline_grid = !!outlineGrid.checked;
     project.outline_slot = clampOutlineSlot(outlineSlot.value);
+    project.fill = clampFill(fillSelect.value);
     const n = gridN();
     cellMm.textContent = `${(size / n).toFixed(2)} mm / pixel`;
     syncGridLabel();
@@ -394,6 +415,23 @@
     }
   }
 
+  function sizeSimCanvas() {
+    const rect = simCanvas.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width));
+    const h = Math.max(1, Math.round(rect.height));
+    if (simCanvas.width === w && simCanvas.height === h) return;
+    simCanvas.width = w;
+    simCanvas.height = h;
+    simRedraw();
+  }
+
+  function simSps(speed) {
+    const n = Math.max(1, Number(speed) || 12);
+    // 1–4: that many stitches/sec (2 = two stitches a second). Then ramps up.
+    if (n <= 4) return n;
+    return (n * n * n) / 4;
+  }
+
   function simMap() {
     const b = simData.bounds;
     const pad = 16;
@@ -520,15 +558,23 @@
     if (!simData || !simData.points.length) return;
     if (simIndex >= simData.points.length) simIndex = 0;
     simPlaying = true;
-    const tick = () => {
+    let acc = 0;
+    let lastTs = 0;
+    const tick = (now) => {
       if (!simPlaying) return;
-      const speed = Number(simSpeed.value) || 12;
-      const steps = Math.max(1, Math.round(speed * speed * 0.85));
-      simIndex = Math.min(simData.points.length, simIndex + steps);
-      simClear();
-      simDrawRange(0, simIndex);
-      simDrawNeedle();
-      simUpdateStatus();
+      if (!lastTs) lastTs = now;
+      const dt = Math.min(0.05, (now - lastTs) / 1000);
+      lastTs = now;
+      acc += simSps(simSpeed.value) * dt;
+      const steps = Math.floor(acc);
+      acc -= steps;
+      if (steps > 0) {
+        simIndex = Math.min(simData.points.length, simIndex + steps);
+        simClear();
+        simDrawRange(0, simIndex);
+        simDrawNeedle();
+        simUpdateStatus();
+      }
       if (simIndex >= simData.points.length) {
         simPlaying = false;
         return;
@@ -553,8 +599,31 @@
   simJumps.addEventListener("change", () => {
     const was = simPlaying;
     simPause();
+    simRedraw();
     if (was) simPlay();
   });
+  simSpeed.addEventListener("input", () => {
+    simSpeedVal.textContent = simSpeed.value;
+  });
+  simExpandBtn.addEventListener("click", () => {
+    if (simExpandDialog.open) {
+      simExpandDialog.close();
+      return;
+    }
+    simExpandDialog.appendChild(simStage);
+    simExpandBtn.textContent = "Close";
+    simExpandDialog.showModal();
+    requestAnimationFrame(sizeSimCanvas);
+  });
+  simExpandDialog.addEventListener("close", () => {
+    simHome.appendChild(simStage);
+    simExpandBtn.textContent = "Expand";
+    requestAnimationFrame(sizeSimCanvas);
+  });
+  simExpandDialog.addEventListener("click", (ev) => {
+    if (ev.target === simExpandDialog) simExpandDialog.close();
+  });
+  new ResizeObserver(sizeSimCanvas).observe(simCanvas.parentElement);
 
   function renderSetup(stats) {
     if (!stats.needles.length) {
@@ -781,10 +850,12 @@
     const data = await res.json();
     const keepOutline = outlineGrid.checked;
     const keepOutlineSlot = clampOutlineSlot(outlineSlot.value);
+    const keepFill = clampFill(fillSelect.value);
     project = data.project;
     project.size_mm = Number(sizeInput.value) || cfg.defaultSize;
     project.outline_grid = keepOutline;
     project.outline_slot = keepOutlineSlot;
+    project.fill = keepFill;
     delete project.outline_hex;
     nameInput.value = project.name;
     gridSizeInput.value = String(project.width);
@@ -799,6 +870,7 @@
     cropDialog.close();
     clearHistory();
     syncGridLabel();
+    syncFillControl();
     syncOutlineControls();
     renderThreads();
     drawGrid();
@@ -876,6 +948,7 @@
   });
 
   sizeInput.addEventListener("change", schedulePreview);
+  fillSelect.addEventListener("change", schedulePreview);
   nameInput.addEventListener("change", () => {
     project.name = nameInput.value.trim() || "untitled";
   });
@@ -916,6 +989,7 @@
       warningEl.hidden = true;
       clearHistory();
       syncGridLabel();
+      syncFillControl();
       syncOutlineControls();
       renderThreads();
       drawGrid();

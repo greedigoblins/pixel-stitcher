@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
+from math import sqrt
 
 from pyembroidery import (
     COLOR_CHANGE,
@@ -12,15 +13,29 @@ from pyembroidery import (
     EmbThread,
 )
 
-from .models import Project, cell_mm, outline_hex, outline_thread_name
+from .models import (
+    FILL_BLOCK,
+    FILL_DXP,
+    FILL_LABELS,
+    FILL_SATIN,
+    FILL_TATAMI,
+    Project,
+    cell_mm,
+    outline_hex,
+    outline_thread_name,
+)
 
 # Embroidery units are 0.1 mm
 MM = 10.0
 # Dense tatami-style fill (was sparse at 0.45 / 2.5)
 ROW_SPACING_MM = 0.28
 STITCH_LEN_MM = 1.2
+LONG_SPACING_MM = 1.2
 # Jump farther than this → trim so thread doesn't drag across work
 TRIM_JUMP_MM = 8.0
+
+_NEIGH4 = ((1, 0), (-1, 0), (0, 1), (0, -1))
+_NEIGH8 = _NEIGH4 + ((1, 1), (1, -1), (-1, 1), (-1, -1))
 
 
 def _hex_to_thread(hex_color: str, name: str = "") -> EmbThread:
@@ -40,6 +55,22 @@ def _used_color_indices(project: Project) -> list[int]:
     return sorted(used)
 
 
+def _row_xs(
+    x0: float, width: float, stitch_len: float, stagger: bool, row_i: int
+) -> list[float]:
+    """Left-to-right stitch x positions, always including both ends."""
+    x1 = x0 + width
+    offset = (stitch_len * 0.5) if (stagger and row_i % 2) else 0.0
+    xs = [x0]
+    t = offset if offset else stitch_len
+    while x0 + t < x1 - 0.05:
+        xs.append(x0 + t)
+        t += stitch_len
+    if xs[-1] < x1 - 0.01:
+        xs.append(x1)
+    return xs
+
+
 def _fill_rect(
     pattern: EmbPattern,
     x0: float,
@@ -50,6 +81,7 @@ def _fill_rect(
     left_to_right: bool,
     invert_rows: bool,
     continue_from: bool,
+    stagger: bool = False,
 ) -> tuple[int, float, float]:
     """
     Fill a rectangle with dense alternating rows.
@@ -80,12 +112,19 @@ def _fill_rect(
         else:
             pattern.add_stitch_absolute(STITCH, xa, y)
             count += 1
+        end_x, end_y = xa, y
 
-        dist = abs(xb - xa)
-        steps = max(1, int(dist / stitch_len))
-        for s in range(1, steps + 1):
-            t = s / steps
-            x = xa + (xb - xa) * t
+        if stagger:
+            xs = _row_xs(x0, width, stitch_len, True, i)
+            if not go_right:
+                xs = list(reversed(xs))
+            rest = xs[1:]
+        else:
+            dist = abs(xb - xa)
+            steps = max(1, int(dist / stitch_len))
+            rest = [xa + (xb - xa) * s / steps for s in range(1, steps + 1)]
+
+        for x in rest:
             pattern.add_stitch_absolute(STITCH, x, y)
             count += 1
             end_x, end_y = x, y
@@ -102,7 +141,10 @@ def _cells_for_color(project: Project, thread_idx: int) -> set[tuple[int, int]]:
     }
 
 
-def _connected_components(cells: set[tuple[int, int]]) -> list[set[tuple[int, int]]]:
+def _connected_components(
+    cells: set[tuple[int, int]], *, diag: bool = False
+) -> list[set[tuple[int, int]]]:
+    neigh = _NEIGH8 if diag else _NEIGH4
     remaining = set(cells)
     comps: list[set[tuple[int, int]]] = []
     while remaining:
@@ -112,14 +154,52 @@ def _connected_components(cells: set[tuple[int, int]]) -> list[set[tuple[int, in
         comp = {start}
         while q:
             x, y = q.popleft()
-            for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
-                if (nx, ny) in remaining:
-                    remaining.remove((nx, ny))
-                    comp.add((nx, ny))
-                    q.append((nx, ny))
+            for dx, dy in neigh:
+                nxt = (x + dx, y + dy)
+                if nxt in remaining:
+                    remaining.remove(nxt)
+                    comp.add(nxt)
+                    q.append(nxt)
         comps.append(comp)
     comps.sort(key=len, reverse=True)
     return comps
+
+
+def _touching(
+    a: tuple[int, int], b: tuple[int, int], *, diag: bool
+) -> bool:
+    dx = abs(a[0] - b[0])
+    dy = abs(a[1] - b[1])
+    if dx == 0 and dy == 0:
+        return False
+    if diag:
+        return dx <= 1 and dy <= 1
+    return dx + dy == 1
+
+
+def _order_touching(
+    comp: set[tuple[int, int]], *, diag: bool
+) -> list[tuple[int, int]]:
+    """Walk a blob preferring neighbors so adjacent pixels sew without a trim."""
+    remaining = set(comp)
+    start = min(remaining, key=lambda p: (p[1], p[0]))
+    path = [start]
+    remaining.remove(start)
+    neigh = _NEIGH8 if diag else _NEIGH4
+    while remaining:
+        x, y = path[-1]
+        local = [
+            (x + dx, y + dy) for dx, dy in neigh if (x + dx, y + dy) in remaining
+        ]
+        if local:
+            nxt = min(local, key=lambda p: (p[1], p[0]))
+        else:
+            nxt = min(
+                remaining, key=lambda p: (p[0] - x) ** 2 + (p[1] - y) ** 2
+            )
+        path.append(nxt)
+        remaining.remove(nxt)
+    return path
 
 
 def _row_strips(comp: set[tuple[int, int]]) -> list[tuple[int, int, int]]:
@@ -161,6 +241,8 @@ def _travel_to(
     x: float,
     y: float,
     last: tuple[float, float] | None,
+    *,
+    no_trim: bool = False,
 ) -> None:
     if last is None:
         pattern.add_stitch_absolute(JUMP, x, y)
@@ -169,9 +251,294 @@ def _travel_to(
     dist_mm = ((x - lx) ** 2 + (y - ly) ** 2) ** 0.5 / MM
     if dist_mm <= 0.15:
         return
-    if dist_mm >= TRIM_JUMP_MM:
+    if not no_trim and dist_mm >= TRIM_JUMP_MM:
         pattern.add_command(TRIM)
     pattern.add_stitch_absolute(JUMP, x, y)
+
+
+def _add_span(
+    pattern: EmbPattern,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    *,
+    continue_from: bool,
+) -> tuple[int, float, float]:
+    """One pull from edge to edge. DST encoder splits if longer than 12.1 mm."""
+    count = 0
+    if not continue_from:
+        pattern.add_stitch_absolute(JUMP, x0, y0)
+    pattern.add_stitch_absolute(STITCH, x0, y0)
+    count += 1
+    pattern.add_stitch_absolute(STITCH, x1, y1)
+    count += 1
+    return count, x1, y1
+
+
+def _unique_pts(
+    pts: list[tuple[float, float]], eps: float = 1e-6
+) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    for p in pts:
+        if not any(abs(p[0] - q[0]) < eps and abs(p[1] - q[1]) < eps for q in out):
+            out.append(p)
+    return out
+
+
+def _farthest_pair(
+    pts: list[tuple[float, float]],
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    if len(pts) < 2:
+        return None
+    best = (pts[0], pts[1])
+    best_d = -1.0
+    for i, a in enumerate(pts):
+        for b in pts[i + 1 :]:
+            d = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+            if d > best_d:
+                best_d = d
+                best = (a, b)
+    return best
+
+
+def _clip_box(
+    x0: float, y0: float, s: float, x: float, y: float
+) -> tuple[float, float] | None:
+    if x0 - 1e-6 <= x <= x0 + s + 1e-6 and y0 - 1e-6 <= y <= y0 + s + 1e-6:
+        return min(max(x, x0), x0 + s), min(max(y, y0), y0 + s)
+    return None
+
+
+def _intersect_sum(
+    x0: float, y0: float, s: float, c: float
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    pts: list[tuple[float, float]] = []
+    for x, y in (
+        (x0, c - x0),
+        (x0 + s, c - (x0 + s)),
+        (c - y0, y0),
+        (c - (y0 + s), y0 + s),
+    ):
+        p = _clip_box(x0, y0, s, x, y)
+        if p:
+            pts.append(p)
+    return _farthest_pair(_unique_pts(pts))
+
+
+def _intersect_diff(
+    x0: float, y0: float, s: float, c: float
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    pts: list[tuple[float, float]] = []
+    for x, y in (
+        (x0, x0 - c),
+        (x0 + s, x0 + s - c),
+        (c + y0, y0),
+        (c + y0 + s, y0 + s),
+    ):
+        p = _clip_box(x0, y0, s, x, y)
+        if p:
+            pts.append(p)
+    return _farthest_pair(_unique_pts(pts))
+
+
+def _intercepts(mid: float, lo: float, hi: float, step: float) -> list[float]:
+    vals: list[float] = []
+    k = 0
+    while True:
+        c = mid + k * step
+        if c > hi + 1e-9:
+            break
+        vals.append(c)
+        k += 1
+    k = -1
+    while True:
+        c = mid + k * step
+        if c < lo - 1e-9:
+            break
+        vals.append(c)
+        k -= 1
+    return sorted(vals)
+
+
+def _hatch_square(
+    x0: float, y0: float, s: float, spacing: float, family: int
+) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """45° edge-to-edge chords, aligned so the full diagonal is included."""
+    step = spacing * sqrt(2)
+    segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    if family == 0:
+        lo, hi, mid = x0 + y0, x0 + y0 + 2 * s, x0 + y0 + s
+        for c in _intercepts(mid, lo, hi, step):
+            hit = _intersect_sum(x0, y0, s, c)
+            if hit:
+                segs.append(hit)
+    else:
+        lo, hi, mid = x0 - y0 - s, x0 - y0 + s, x0 - y0
+        for c in _intercepts(mid, lo, hi, step):
+            hit = _intersect_diff(x0, y0, s, c)
+            if hit:
+                segs.append(hit)
+    return segs
+
+
+def _orient_segs(
+    segs: list[tuple[tuple[float, float], tuple[float, float]]],
+    last: tuple[float, float] | None,
+) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    if not segs:
+        return segs
+    out = list(segs)
+    if last is None:
+        return [
+            (a, b) if i % 2 == 0 else (b, a) for i, (a, b) in enumerate(out)
+        ]
+    d0 = _dist2(last, out[0][0])
+    d1 = _dist2(last, out[0][1])
+    if d1 < d0:
+        out = [(b, a) for a, b in out]
+    return [(a, b) if i % 2 == 0 else (b, a) for i, (a, b) in enumerate(out)]
+
+
+def _stitch_segs(
+    pattern: EmbPattern,
+    segs: list[tuple[tuple[float, float], tuple[float, float]]],
+    last: tuple[float, float] | None,
+    *,
+    no_trim: bool,
+) -> tuple[int, tuple[float, float] | None]:
+    count = 0
+    pos = last
+    for i, (a, b) in enumerate(segs):
+        continue_from = False
+        if pos is not None:
+            if _dist2(pos, a) < 1.0:
+                continue_from = True
+            else:
+                _travel_to(pattern, a[0], a[1], pos, no_trim=no_trim or i > 0)
+                continue_from = True
+        n, ex, ey = _add_span(
+            pattern, a[0], a[1], b[0], b[1], continue_from=continue_from
+        )
+        count += n
+        pos = (ex, ey)
+        no_trim = True  # rest of this cell never trims
+    return count, pos
+
+
+def _fill_horizontal_spans(
+    pattern: EmbPattern,
+    x0: float,
+    y0: float,
+    side: float,
+    spacing: float,
+    last: tuple[float, float] | None,
+    *,
+    no_trim: bool,
+) -> tuple[int, tuple[float, float] | None]:
+    n = max(2, round(side / spacing) + 1)
+    segs = []
+    for i in range(n):
+        y = y0 + side * i / (n - 1)
+        segs.append(((x0, y), (x0 + side, y)))
+    segs = _orient_segs(segs, last)
+    return _stitch_segs(pattern, segs, last, no_trim=no_trim)
+
+
+def _fill_dxp_cell(
+    pattern: EmbPattern,
+    x0: float,
+    y0: float,
+    side: float,
+    last: tuple[float, float] | None,
+    *,
+    no_trim: bool,
+) -> tuple[int, tuple[float, float] | None]:
+    spacing = ROW_SPACING_MM * MM
+    a = _orient_segs(_hatch_square(x0, y0, side, spacing, 0), last)
+    count, pos = _stitch_segs(pattern, a, last, no_trim=no_trim)
+    b = _orient_segs(_hatch_square(x0, y0, side, spacing, 1), pos)
+    n, pos = _stitch_segs(pattern, b, pos, no_trim=True)
+    return count + n, pos
+
+
+def _fill_strips(
+    pattern: EmbPattern,
+    comp: set[tuple[int, int]],
+    side: float,
+    last_pos: tuple[float, float] | None,
+    *,
+    stagger: bool,
+) -> tuple[int, tuple[float, float] | None]:
+    count = 0
+    for x0, x1, gy in _order_strips(_row_strips(comp)):
+        ox, oy = _cell_origin(x0, gy, side)
+        width = (x1 - x0 + 1) * side
+        height = side
+        start_y = oy + height
+
+        left_entry = (ox, start_y)
+        right_entry = (ox + width, start_y)
+        if last_pos is None:
+            left_to_right = True
+        else:
+            left_to_right = _dist2(last_pos, left_entry) <= _dist2(
+                last_pos, right_entry
+            )
+
+        start_x = left_entry[0] if left_to_right else right_entry[0]
+        continue_from = False
+        if last_pos is not None:
+            entry = (start_x, start_y)
+            if _dist2(last_pos, entry) < (side * 0.75) ** 2:
+                continue_from = True
+            else:
+                _travel_to(pattern, start_x, start_y, last_pos)
+                continue_from = True
+
+        n, end_x, end_y = _fill_rect(
+            pattern,
+            ox,
+            oy,
+            width,
+            height,
+            left_to_right=left_to_right,
+            invert_rows=True,
+            continue_from=continue_from,
+            stagger=stagger,
+        )
+        count += n
+        last_pos = (end_x, end_y)
+    return count, last_pos
+
+
+def _fill_cells(
+    pattern: EmbPattern,
+    comp: set[tuple[int, int]],
+    side: float,
+    last_pos: tuple[float, float] | None,
+    fill: str,
+) -> tuple[int, tuple[float, float] | None]:
+    diag = fill == FILL_DXP
+    spacing = (ROW_SPACING_MM if fill == FILL_SATIN else LONG_SPACING_MM) * MM
+    count = 0
+    last_cell: tuple[int, int] | None = None
+    for gx, gy in _order_touching(comp, diag=diag):
+        ox, oy = _cell_origin(gx, gy, side)
+        touching = last_cell is not None and _touching(
+            last_cell, (gx, gy), diag=diag
+        )
+        if fill == FILL_DXP:
+            n, last_pos = _fill_dxp_cell(
+                pattern, ox, oy, side, last_pos, no_trim=touching
+            )
+        else:
+            n, last_pos = _fill_horizontal_spans(
+                pattern, ox, oy, side, spacing, last_pos, no_trim=touching
+            )
+        count += n
+        last_cell = (gx, gy)
+    return count, last_pos
 
 
 def build_pattern(project: Project) -> tuple[EmbPattern, int]:
@@ -182,6 +549,7 @@ def build_pattern(project: Project) -> tuple[EmbPattern, int]:
     used = _used_color_indices(project)
     stitch_count = 0
     last_pos: tuple[float, float] | None = None
+    fill = project.fill or FILL_BLOCK
 
     for color_i, thread_idx in enumerate(used):
         slot = project.palette[thread_idx]
@@ -192,44 +560,19 @@ def build_pattern(project: Project) -> tuple[EmbPattern, int]:
             last_pos = None
 
         cells = _cells_for_color(project, thread_idx)
-        for comp in _connected_components(cells):
-            for x0, x1, gy in _order_strips(_row_strips(comp)):
-                ox, oy = _cell_origin(x0, gy, side)
-                width = (x1 - x0 + 1) * side
-                height = side
-                start_y = oy + height  # inverted rows start at far edge
-
-                left_entry = (ox, start_y)
-                right_entry = (ox + width, start_y)
-                if last_pos is None:
-                    left_to_right = True
-                else:
-                    left_to_right = _dist2(last_pos, left_entry) <= _dist2(
-                        last_pos, right_entry
-                    )
-
-                start_x = left_entry[0] if left_to_right else right_entry[0]
-                continue_from = False
-                if last_pos is not None:
-                    entry = (start_x, start_y)
-                    if _dist2(last_pos, entry) < (side * 0.75) ** 2:
-                        continue_from = True
-                    else:
-                        _travel_to(pattern, start_x, start_y, last_pos)
-                        continue_from = True
-
-                n, end_x, end_y = _fill_rect(
+        use_diag = fill == FILL_DXP
+        for comp in _connected_components(cells, diag=use_diag):
+            if fill in (FILL_BLOCK, FILL_TATAMI):
+                n, last_pos = _fill_strips(
                     pattern,
-                    ox,
-                    oy,
-                    width,
-                    height,
-                    left_to_right=left_to_right,
-                    invert_rows=True,
-                    continue_from=continue_from,
+                    comp,
+                    side,
+                    last_pos,
+                    stagger=(fill == FILL_TATAMI),
                 )
-                stitch_count += n
-                last_pos = (end_x, end_y)
+            else:
+                n, last_pos = _fill_cells(pattern, comp, side, last_pos, fill)
+            stitch_count += n
 
     if project.outline_grid and any(
         idx >= 0 for row in project.pixels for idx in row
@@ -407,6 +750,7 @@ def operator_summary(project: Project, stitch_count: int) -> str:
         f"Size: {project.size_mm:.1f} x {project.size_mm:.1f} mm "
         f"({cell:.2f} mm/pixel)",
         f"Grid: {project.width} x {project.height}",
+        f"Fill: {FILL_LABELS.get(project.fill, project.fill)}",
         f"Colors used: {len(used)}",
         f"Estimated stitches: {stitch_count}",
         "",

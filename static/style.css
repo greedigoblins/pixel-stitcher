@@ -158,7 +158,8 @@ h2 {
 
 input[type="text"],
 input[type="number"],
-input[type="color"] {
+input[type="color"],
+select {
   font: inherit;
   color: var(--ink);
   background: var(--bg);
@@ -317,6 +318,42 @@ button.active {
   margin-bottom: 0.5rem;
 }
 
+#sim-expand-dialog {
+  border: 1px solid var(--panel-edge);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--ink);
+  padding: 1rem;
+  width: min(96vw, 96vh);
+  height: min(96vw, 96vh);
+  max-width: none;
+  max-height: none;
+}
+
+#sim-expand-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+#sim-expand-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+}
+
+#sim-expand-dialog #sim-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+#sim-expand-dialog .sim-wrap {
+  flex: 1;
+  aspect-ratio: auto;
+  width: 100%;
+  min-height: 0;
+  margin-bottom: 0.5rem;
+}
+
 #sim {
   width: 100%;
   height: 100%;
@@ -336,8 +373,13 @@ button.active {
 }
 
 .sim-controls input[type="range"] {
-  width: 6rem;
+  width: 7rem;
   accent-color: var(--accent);
+}
+
+#sim-speed-val {
+  min-width: 1.5rem;
+  margin: 0;
 }
 
 #sim-status {
