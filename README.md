@@ -182,4 +182,4 @@ Unset `ALLOWED_HOSTS` only accepts `localhost` / `127.0.0.1`. Unset `ACCESS_TOKE
 
 ## License
 
-Add your preferred license here (e.g. MIT) before publishing.
+Licensed under the MIT License. See Licence file for more details.
