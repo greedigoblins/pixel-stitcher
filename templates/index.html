@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pixel Stitcher</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,600;0,9..40,700;1,9..40,400&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>Pixel Stitcher</h1>
+        <p class="tag">Up to 32×32 · ≤10 threads · DST for Ricoma</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <label class="field inline">
+        <span>Name</span>
+        <input id="design-name" type="text" value="untitled" maxlength="48" />
+      </label>
+      <button type="button" id="btn-new" class="ghost">New</button>
+      <button type="button" id="btn-upload" class="primary">Upload image</button>
+      <label class="ghost file-btn">
+        Load JSON
+        <input id="load-json" type="file" accept=".json,application/json" hidden />
+      </label>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel threads-panel">
+      <h2>Threads</h2>
+      <p class="hint">Needle order = slot order. Empty cells use Erase.</p>
+      <div id="thread-list" class="thread-list"></div>
+      <button type="button" id="btn-erase" class="ghost wide" data-tool="erase">Erase (transparent)</button>
+      <div class="outline-options">
+        <label class="field inline check">
+          <input id="outline-grid" type="checkbox" />
+          <span>Pixel grid outline</span>
+        </label>
+        <label class="field inline">
+          <span>Outline needle</span>
+          <select id="outline-slot" aria-label="Thread slot for outline color"></select>
+        </label>
+        <p class="hint">Optional last machine needle: stitches a grid only over filled cells. Color comes from the selected thread slot (load that color on the outline needle).</p>
+      </div>
+    </aside>
+
+    <section class="panel editor-panel">
+      <div class="toolbar">
+        <h2>Grid</h2>
+        <button type="button" id="btn-undo" class="ghost" title="Undo (Ctrl/⌘Z)" disabled>Undo</button>
+        <button type="button" id="btn-reset-grid" class="ghost" title="Clear all pixels">Reset</button>
+        <label class="field inline grid-size-controls">
+          <span>Cells</span>
+          <button type="button" id="grid-dec" class="ghost icon-btn" title="Smaller grid">−</button>
+          <input id="grid-size" type="number" min="{{ min_grid }}" max="{{ max_grid }}" step="1" value="{{ default_grid }}" />
+          <button type="button" id="grid-inc" class="ghost icon-btn" title="Larger grid">+</button>
+          <button type="button" id="grid-set" class="ghost">Set</button>
+          <span id="grid-size-label" class="meta mono">{{ default_grid }}×{{ default_grid }}</span>
+        </label>
+        <label class="field inline">
+          <span>Size mm</span>
+          <input id="size-mm" type="number" min="{{ min_size }}" max="{{ max_size }}" step="1" value="{{ default_size }}" />
+        </label>
+        <span id="cell-mm" class="meta"></span>
+      </div>
+      <div class="canvas-wrap">
+        <canvas id="grid" width="512" height="512" aria-label="Pixel grid"></canvas>
+      </div>
+      <p id="warning" class="warning" hidden></p>
+    </section>
+
+    <aside class="panel preview-panel">
+      <h2>Preview</h2>
+      <div class="preview-wrap">
+        <img id="preview" alt="Flat color stitch preview" />
+      </div>
+      <h2>Stitch simulation</h2>
+      <p class="hint">Plays the same path the DST will send to the machine.</p>
+      <div class="sim-wrap">
+        <canvas id="sim" width="320" height="320" aria-label="Stitch path simulation"></canvas>
+      </div>
+      <div class="sim-controls">
+        <button type="button" id="sim-play" class="primary">Play</button>
+        <button type="button" id="sim-pause" class="ghost">Pause</button>
+        <button type="button" id="sim-restart" class="ghost">Restart</button>
+        <label class="field inline">
+          <span>Speed</span>
+          <input id="sim-speed" type="range" min="1" max="40" step="1" value="12" />
+        </label>
+        <label class="field inline check">
+          <input id="sim-jumps" type="checkbox" checked />
+          <span>Show jumps</span>
+        </label>
+      </div>
+      <p id="sim-status" class="meta"></p>
+      <h2>Machine setup</h2>
+      <div id="setup-table" class="setup-table"></div>
+      <p id="stats" class="meta"></p>
+      <div class="exports">
+        <button type="button" id="btn-dst" class="primary wide">Download DST</button>
+        <button type="button" id="btn-setup" class="ghost wide">Download setup PDF</button>
+        <button type="button" id="btn-json" class="ghost wide">Download JSON</button>
+      </div>
+    </aside>
+  </main>
+
+  <dialog id="crop-dialog">
+    <form method="dialog" class="crop-form">
+      <header>
+        <h2>Square crop</h2>
+        <p class="hint">Drag to move · scroll to resize crop · set cells for the import grid</p>
+      </header>
+      <div class="crop-toolbar">
+        <label class="field inline grid-size-controls">
+          <span>Cells</span>
+          <button type="button" id="crop-grid-dec" class="ghost icon-btn" title="Smaller grid">−</button>
+          <input id="crop-grid-size" type="number" min="{{ min_grid }}" max="{{ max_grid }}" step="1" value="{{ default_grid }}" />
+          <button type="button" id="crop-grid-inc" class="ghost icon-btn" title="Larger grid">+</button>
+          <span id="crop-grid-label" class="meta mono">{{ default_grid }}×{{ default_grid }}</span>
+        </label>
+      </div>
+      <div class="crop-stage">
+        <canvas id="crop-canvas"></canvas>
+      </div>
+      <footer class="crop-actions">
+        <button type="button" id="crop-cancel" class="ghost" value="cancel">Cancel</button>
+        <button type="button" id="crop-apply" class="primary" value="default">Use crop</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <script>
+    window.PIXEL_STITCHER = {
+      minSize: {{ min_size }},
+      maxSize: {{ max_size }},
+      defaultSize: {{ default_size }},
+      minGrid: {{ min_grid }},
+      maxGrid: {{ max_grid }},
+      defaultGrid: {{ default_grid }},
+      accessTokenRequired: {{ access_token_required | tojson }},
+      publicMode: {{ public_mode | tojson }},
+    };
+  </script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
