@@ -5,12 +5,14 @@ from io import BytesIO
 from PIL import Image, ImageDraw
 
 from .models import (
-    EMPTY,
     DEFAULT_GRID,
+    DEFAULT_THREADS,
+    EMPTY,
     MAX_THREADS,
     CropRequest,
     Project,
     ThreadSlot,
+    compact_unused_palette,
     empty_project,
     outline_hex,
 )
@@ -79,12 +81,14 @@ def sample_grid(
 
 def build_palette_from_samples(
     samples: list[list[tuple[int, int, int, int]]],
+    max_threads: int = DEFAULT_THREADS,
     alpha_threshold: int = 32,
 ) -> tuple[list[ThreadSlot], list[list[int]], int]:
     """
-    Quantize opaque cell colors to <=10, map to thread slots.
-    Returns (palette[10], pixels, unique_opaque_before_cap).
+    Quantize opaque cell colors to <= max_threads, map to thread slots.
+    Unused slots are dropped.
     """
+    max_threads = max(1, min(MAX_THREADS, max_threads))
     opaque: list[tuple[int, int, int]] = []
     for row in samples:
         for r, g, b, a in row:
@@ -95,12 +99,12 @@ def build_palette_from_samples(
     grid = len(samples)
 
     if not opaque:
-        project = empty_project(grid=grid)
+        project = empty_project(grid=grid, max_threads=max_threads)
         return project.palette, project.pixels, 0
 
     swatch = Image.new("RGB", (len(opaque), 1))
     swatch.putdata(opaque)
-    n_colors = min(MAX_THREADS, unique_before)
+    n_colors = min(max_threads, unique_before)
     quantized = swatch.quantize(colors=n_colors, method=Image.Quantize.MEDIANCUT)
     palette_raw = quantized.getpalette() or []
     used_indices = sorted({idx for idx in quantized.getdata()})
@@ -124,14 +128,10 @@ def build_palette_from_samples(
 
     ordered = sorted(thread_colors, key=lambda c: freq.get(c, 0), reverse=True)
 
-    palette: list[ThreadSlot] = []
-    for i in range(MAX_THREADS):
-        if i < len(ordered):
-            palette.append(
-                ThreadSlot(hex=_rgb_to_hex(ordered[i]), name=f"Thread {i + 1}")
-            )
-        else:
-            palette.append(ThreadSlot(hex="#888888", name=f"Thread {i + 1}"))
+    palette: list[ThreadSlot] = [
+        ThreadSlot(hex=_rgb_to_hex(c), name=f"Thread {i + 1}")
+        for i, c in enumerate(ordered)
+    ]
 
     pixels: list[list[int]] = []
     active = ordered
@@ -151,6 +151,7 @@ def build_palette_from_samples(
             out_row.append(best_i)
         pixels.append(out_row)
 
+    palette, pixels = compact_unused_palette(palette, pixels)
     return palette, pixels, unique_before
 
 
@@ -159,20 +160,24 @@ def project_from_image(
     crop: CropRequest,
     name: str = "untitled",
     grid: int = DEFAULT_GRID,
+    max_threads: int = DEFAULT_THREADS,
 ) -> dict:
+    max_threads = max(1, min(MAX_THREADS, int(max_threads)))
     img = open_image(data)
     source_colors = count_opaque_colors(img)
     cropped = square_crop(img, crop)
     samples = sample_grid(cropped, grid)
-    palette, pixels, unique_in_crop = build_palette_from_samples(samples)
+    palette, pixels, unique_in_crop = build_palette_from_samples(
+        samples, max_threads=max_threads
+    )
 
     warning = None
     detected = unique_in_crop
-    if unique_in_crop > MAX_THREADS or source_colors > MAX_THREADS:
+    if unique_in_crop > max_threads or source_colors > max_threads:
         detected = max(unique_in_crop, source_colors)
         warning = (
             f"This image area has about {detected} colors. "
-            f"It was reduced to {MAX_THREADS} for stitching."
+            f"It was reduced to {len(palette)} for stitching."
         )
 
     project = Project(
@@ -181,6 +186,7 @@ def project_from_image(
         height=grid,
         palette=palette,
         pixels=pixels,
+        max_threads=max_threads,
     )
     return {
         "project": project.model_dump(),

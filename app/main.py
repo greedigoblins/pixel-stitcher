@@ -19,15 +19,24 @@ from .export import export_dst, export_setup_pdf, export_stats, export_stitch_pa
 from .image_pipeline import project_from_image, render_flat_preview
 from .models import (
     DEFAULT_GRID,
+    DEFAULT_PALETTE,
     DEFAULT_SIZE_MM,
+    DEFAULT_THREADS,
     MAX_GRID,
     MAX_SIZE_MM,
+    MAX_THREADS,
     MIN_GRID,
     MIN_SIZE_MM,
+    MIN_THREADS,
+    MM_PER_INCH,
+    QR_EC_LEVELS,
+    QR_MAX_VERSION,
     CropRequest,
     Project,
+    QrRequest,
     empty_project,
 )
+from .qr import project_from_qr
 from .security import (
     AccessTokenMiddleware,
     BodySizeLimitMiddleware,
@@ -98,6 +107,13 @@ async def index(request: Request):
             "min_grid": MIN_GRID,
             "max_grid": MAX_GRID,
             "default_grid": DEFAULT_GRID,
+            "min_threads": MIN_THREADS,
+            "max_threads": MAX_THREADS,
+            "default_threads": DEFAULT_THREADS,
+            "default_palette": DEFAULT_PALETTE,
+            "mm_per_inch": MM_PER_INCH,
+            "qr_max_version": QR_MAX_VERSION,
+            "qr_ec_levels": list(QR_EC_LEVELS),
             "access_token_required": bool(config.ACCESS_TOKEN),
             "public_mode": config.PUBLIC_MODE,
         },
@@ -118,6 +134,7 @@ async def from_image(
     size: float = Form(...),
     name: str = Form("untitled"),
     grid: int = Form(DEFAULT_GRID),
+    max_threads: int = Form(DEFAULT_THREADS),
 ):
     data = await file.read(config.MAX_UPLOAD_BYTES + 1)
     if not data:
@@ -130,12 +147,14 @@ async def from_image(
         raise HTTPException(400, "Upload must be an image (PNG, JPEG, GIF, or WebP)")
 
     grid = max(MIN_GRID, min(MAX_GRID, int(grid)))
+    max_threads = max(MIN_THREADS, min(MAX_THREADS, int(max_threads)))
     try:
         result = project_from_image(
             data,
             CropRequest(x=x, y=y, size=size),
             name=_safe_name(name),
             grid=grid,
+            max_threads=max_threads,
         )
     except Image.DecompressionBombError as exc:
         raise HTTPException(400, "Image dimensions too large") from exc
@@ -145,6 +164,27 @@ async def from_image(
             msg = f"{msg}: {exc}"
         raise HTTPException(400, msg) from exc
     return result
+
+
+@app.post("/api/from-qr")
+async def from_qr(body: QrRequest):
+    try:
+        return project_from_qr(
+            body.text,
+            version=body.version,
+            error=body.error,
+            name=_safe_name(body.name or "qr"),
+            size_mm=body.size_mm,
+            max_threads=body.max_threads,
+            quiet_zone=body.quiet_zone,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        msg = "Could not build QR code"
+        if not config.IS_PUBLIC:
+            msg = f"{msg}: {exc}"
+        raise HTTPException(400, msg) from exc
 
 
 @app.post("/api/preview.png")

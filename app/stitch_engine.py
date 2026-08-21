@@ -400,6 +400,267 @@ def _orient_segs(
     return [(a, b) if i % 2 == 0 else (b, a) for i, (a, b) in enumerate(out)]
 
 
+def _cell_corners(
+    gx: int, gy: int, side: float
+) -> tuple[tuple[float, float], ...]:
+    ox, oy = _cell_origin(gx, gy, side)
+    return (
+        (ox, oy),
+        (ox + side, oy),
+        (ox, oy + side),
+        (ox + side, oy + side),
+    )
+
+
+def _cell_center(gx: int, gy: int, side: float) -> tuple[float, float]:
+    ox, oy = _cell_origin(gx, gy, side)
+    return ox + side * 0.5, oy + side * 0.5
+
+
+def _dxp_degree(cell: tuple[int, int], comp: set[tuple[int, int]]) -> int:
+    x, y = cell
+    return sum(1 for dx, dy in _NEIGH8 if (x + dx, y + dy) in comp)
+
+
+def _dxp_island_path(
+    comp: set[tuple[int, int]], start: tuple[int, int]
+) -> list[tuple[int, int]]:
+    """Warnsdorff walk: unused 8-neighbors with fewest exits first; else nearest."""
+    remaining = set(comp)
+    path = [start]
+    remaining.remove(start)
+    while remaining:
+        x, y = path[-1]
+        local = [
+            (x + dx, y + dy)
+            for dx, dy in _NEIGH8
+            if (x + dx, y + dy) in remaining
+        ]
+        if local:
+            nxt = min(
+                local,
+                key=lambda p: (_dxp_degree(p, remaining), p[1], p[0]),
+            )
+        else:
+            nxt = min(
+                remaining,
+                key=lambda p: (
+                    (p[0] - x) ** 2 + (p[1] - y) ** 2,
+                    p[1],
+                    p[0],
+                ),
+            )
+        path.append(nxt)
+        remaining.remove(nxt)
+    return path
+
+
+def _dxp_start_cell(
+    comp: set[tuple[int, int]],
+    last: tuple[float, float] | None,
+    side: float,
+) -> tuple[int, int]:
+    if last is None:
+        return min(comp, key=lambda p: (_dxp_degree(p, comp), p[1], p[0]))
+    return min(
+        comp,
+        key=lambda p: (_dist2(last, _cell_center(p[0], p[1], side)), p[1], p[0]),
+    )
+
+
+def _dxp_pick_island(
+    islands: list[set[tuple[int, int]]],
+    last: tuple[float, float] | None,
+    side: float,
+) -> set[tuple[int, int]]:
+    if last is None:
+        return min(
+            islands,
+            key=lambda c: min((p[1], p[0]) for p in c),
+        )
+    return min(
+        islands,
+        key=lambda c: min(
+            _dist2(last, _cell_center(p[0], p[1], side)) for p in c
+        ),
+    )
+
+
+def _dxp_layout(
+    x0: float,
+    y0: float,
+    side: float,
+    last: tuple[float, float] | None,
+    next_cell: tuple[int, int] | None,
+) -> tuple[
+    list[tuple[tuple[float, float], tuple[float, float]]],
+    list[tuple[tuple[float, float], tuple[float, float]]],
+]:
+    """Pick pass order + sweep so we enter near `last` and exit toward next cell.
+
+    Never prefers a layout that jumps across the square between passes.
+    """
+    spacing = ROW_SPACING_MM * MM
+    hatches = (
+        _hatch_square(x0, y0, side, spacing, 0),
+        _hatch_square(x0, y0, side, spacing, 1),
+    )
+    join_limit2 = (side * 0.4) ** 2
+    target_pts = (
+        _cell_corners(next_cell[0], next_cell[1], side) if next_cell else None
+    )
+    best: tuple[float, int, int, bool, bool] | None = None
+    # score, fam_a, fam_b, rev_a, rev_b
+    for fa, fb in ((0, 1), (1, 0)):
+        for rev_a in (False, True):
+            raw_a = hatches[fa][::-1] if rev_a else hatches[fa]
+            oa = _orient_segs(raw_a, last)
+            if not oa:
+                continue
+            a0, a1 = oa[0][0], oa[-1][1]
+            for rev_b in (False, True):
+                raw_b = hatches[fb][::-1] if rev_b else hatches[fb]
+                ob = _orient_segs(raw_b, a1)
+                if not ob:
+                    continue
+                b0, b1 = ob[0][0], ob[-1][1]
+                join = _dist2(a1, b0)
+                if join > join_limit2:
+                    continue
+                entry = 0.0 if last is None else _dist2(last, a0)
+                exit_ = (
+                    min(_dist2(b1, t) for t in target_pts) if target_pts else 0.0
+                )
+                score = entry + exit_
+                cand = (score, fa, fb, rev_a, rev_b)
+                if best is None or cand < best:
+                    best = cand
+    if best is None:
+        # ponytail: fall back to current enter-from-last behaviour
+        a = _orient_segs(hatches[0], last)
+        end = a[-1][1] if a else last
+        b = _orient_segs(hatches[1], end)
+        return a, b
+    _score, fa, fb, rev_a, rev_b = best
+    raw_a = hatches[fa][::-1] if rev_a else hatches[fa]
+    oa = _orient_segs(raw_a, last)
+    raw_b = hatches[fb][::-1] if rev_b else hatches[fb]
+    ob = _orient_segs(raw_b, oa[-1][1] if oa else last)
+    return oa, ob
+
+
+def _island_grid(
+    comp: set[tuple[int, int]],
+) -> dict[tuple[int, int], list[tuple[int, int]]]:
+    """Grid vertices and 4-way edges that bound this island's pixels."""
+    adj: dict[tuple[int, int], set[tuple[int, int]]] = defaultdict(set)
+    for x, y in comp:
+        for a, b in (
+            ((x, y), (x + 1, y)),
+            ((x, y + 1), (x + 1, y + 1)),
+            ((x, y), (x, y + 1)),
+            ((x + 1, y), (x + 1, y + 1)),
+        ):
+            adj[a].add(b)
+            adj[b].add(a)
+    return {v: sorted(nbrs) for v, nbrs in adj.items()}
+
+
+def _nearest_grid_vertex(
+    pos: tuple[float, float],
+    vertices: list[tuple[int, int]],
+    side: float,
+) -> tuple[int, int]:
+    px, py = pos
+    return min(
+        vertices,
+        key=lambda v: (px - v[0] * side) ** 2 + (py - v[1] * side) ** 2,
+    )
+
+
+def _grid_bfs(
+    start: tuple[int, int],
+    goal: tuple[int, int],
+    adj: dict[tuple[int, int], list[tuple[int, int]]],
+) -> list[tuple[int, int]] | None:
+    if start == goal:
+        return [start]
+    prev: dict[tuple[int, int], tuple[int, int] | None] = {start: None}
+    q = deque([start])
+    found = False
+    while q:
+        u = q.popleft()
+        for v in adj.get(u, ()):
+            if v in prev:
+                continue
+            prev[v] = u
+            if v == goal:
+                found = True
+                q.clear()
+                break
+            q.append(v)
+    if not found:
+        return None
+    path: list[tuple[int, int]] = []
+    cur: tuple[int, int] | None = goal
+    while cur is not None:
+        path.append(cur)
+        cur = prev[cur]
+    path.reverse()
+    return path
+
+
+def _on_cell_boundary(
+    pos: tuple[float, float], gx: int, gy: int, side: float
+) -> bool:
+    """Needle is already on this square's outline (shared corner or edge)."""
+    slop = side * 0.2
+    ox, oy = _cell_origin(gx, gy, side)
+    x, y = pos
+    on_box_x = ox - slop <= x <= ox + side + slop
+    on_box_y = oy - slop <= y <= oy + side + slop
+    on_vert = (abs(x - ox) <= slop or abs(x - (ox + side)) <= slop) and on_box_y
+    on_horz = (abs(y - oy) <= slop or abs(y - (oy + side)) <= slop) and on_box_x
+    return on_vert or on_horz
+
+
+def _dxp_boundary_travel(
+    pattern: EmbPattern,
+    last: tuple[float, float],
+    dest: tuple[float, float],
+    comp: set[tuple[int, int]],
+    side: float,
+) -> tuple[int, tuple[float, float]]:
+    """Sew along pixel grooves; stitch every grid corner to pin the thread."""
+    adj = _island_grid(comp)
+    verts = list(adj)
+    if not verts:
+        n, ex, ey = _add_span(
+            pattern, last[0], last[1], dest[0], dest[1], continue_from=True
+        )
+        return n, (ex, ey)
+    path = _grid_bfs(
+        _nearest_grid_vertex(last, verts, side),
+        _nearest_grid_vertex(dest, verts, side),
+        adj,
+    )
+    points: list[tuple[float, float]] = []
+    if path:
+        points.extend((v[0] * side, v[1] * side) for v in path)
+    points.append(dest)
+    count = 0
+    pos = last
+    for pt in points:
+        if _dist2(pos, pt) < 1.0:
+            continue
+        n, ex, ey = _add_span(
+            pattern, pos[0], pos[1], pt[0], pt[1], continue_from=True
+        )
+        count += n
+        pos = (ex, ey)
+    return count, pos
+
+
 def _stitch_segs(
     pattern: EmbPattern,
     segs: list[tuple[tuple[float, float], tuple[float, float]]],
@@ -422,7 +683,7 @@ def _stitch_segs(
         )
         count += n
         pos = (ex, ey)
-        no_trim = True  # rest of this cell never trims
+        no_trim = True
     return count, pos
 
 
@@ -447,19 +708,74 @@ def _fill_horizontal_spans(
 
 def _fill_dxp_cell(
     pattern: EmbPattern,
-    x0: float,
-    y0: float,
+    gx: int,
+    gy: int,
     side: float,
     last: tuple[float, float] | None,
+    next_cell: tuple[int, int] | None,
+    island: set[tuple[int, int]],
     *,
-    no_trim: bool,
+    on_island: bool,
 ) -> tuple[int, tuple[float, float] | None]:
-    spacing = ROW_SPACING_MM * MM
-    a = _orient_segs(_hatch_square(x0, y0, side, spacing, 0), last)
-    count, pos = _stitch_segs(pattern, a, last, no_trim=no_trim)
-    b = _orient_segs(_hatch_square(x0, y0, side, spacing, 1), pos)
+    ox, oy = _cell_origin(gx, gy, side)
+    a, b = _dxp_layout(ox, oy, side, last, next_cell)
+    entry = a[0][0] if a else (ox, oy)
+    count = 0
+    if last is None:
+        pattern.add_stitch_absolute(JUMP, entry[0], entry[1])
+        last = entry
+    elif on_island and not _on_cell_boundary(last, gx, gy, side):
+        n, last = _dxp_boundary_travel(pattern, last, entry, island, side)
+        count += n
+    elif on_island:
+        if _dist2(last, entry) >= 1.0:
+            n, ex, ey = _add_span(
+                pattern, last[0], last[1], entry[0], entry[1], continue_from=True
+            )
+            count += n
+            last = (ex, ey)
+    else:
+        _travel_to(pattern, entry[0], entry[1], last)
+        last = entry
+    n, pos = _stitch_segs(pattern, a, last, no_trim=True)
+    count += n
     n, pos = _stitch_segs(pattern, b, pos, no_trim=True)
     return count + n, pos
+
+
+def _fill_dxp_islands(
+    pattern: EmbPattern,
+    cells: set[tuple[int, int]],
+    side: float,
+    last_pos: tuple[float, float] | None,
+) -> tuple[int, tuple[float, float] | None]:
+    islands = _connected_components(cells, diag=True)
+    count = 0
+    remaining = islands[:]
+    while remaining:
+        island = _dxp_pick_island(remaining, last_pos, side)
+        remaining.remove(island)
+        start = _dxp_start_cell(island, last_pos, side)
+        path = _dxp_island_path(island, start)
+        last_cell: tuple[int, int] | None = None
+        for i, (gx, gy) in enumerate(path):
+            nxt = path[i + 1] if i + 1 < len(path) else None
+            touching = last_cell is not None and _touching(
+                last_cell, (gx, gy), diag=True
+            )
+            n, last_pos = _fill_dxp_cell(
+                pattern,
+                gx,
+                gy,
+                side,
+                last_pos,
+                nxt,
+                island,
+                on_island=touching,
+            )
+            count += n
+            last_cell = (gx, gy)
+    return count, last_pos
 
 
 def _fill_strips(
@@ -519,23 +835,17 @@ def _fill_cells(
     last_pos: tuple[float, float] | None,
     fill: str,
 ) -> tuple[int, tuple[float, float] | None]:
-    diag = fill == FILL_DXP
     spacing = (ROW_SPACING_MM if fill == FILL_SATIN else LONG_SPACING_MM) * MM
     count = 0
     last_cell: tuple[int, int] | None = None
-    for gx, gy in _order_touching(comp, diag=diag):
+    for gx, gy in _order_touching(comp, diag=False):
         ox, oy = _cell_origin(gx, gy, side)
         touching = last_cell is not None and _touching(
-            last_cell, (gx, gy), diag=diag
+            last_cell, (gx, gy), diag=False
         )
-        if fill == FILL_DXP:
-            n, last_pos = _fill_dxp_cell(
-                pattern, ox, oy, side, last_pos, no_trim=touching
-            )
-        else:
-            n, last_pos = _fill_horizontal_spans(
-                pattern, ox, oy, side, spacing, last_pos, no_trim=touching
-            )
+        n, last_pos = _fill_horizontal_spans(
+            pattern, ox, oy, side, spacing, last_pos, no_trim=touching
+        )
         count += n
         last_cell = (gx, gy)
     return count, last_pos
@@ -560,8 +870,11 @@ def build_pattern(project: Project) -> tuple[EmbPattern, int]:
             last_pos = None
 
         cells = _cells_for_color(project, thread_idx)
-        use_diag = fill == FILL_DXP
-        for comp in _connected_components(cells, diag=use_diag):
+        if fill == FILL_DXP:
+            n, last_pos = _fill_dxp_islands(pattern, cells, side, last_pos)
+            stitch_count += n
+            continue
+        for comp in _connected_components(cells, diag=False):
             if fill in (FILL_BLOCK, FILL_TATAMI):
                 n, last_pos = _fill_strips(
                     pattern,

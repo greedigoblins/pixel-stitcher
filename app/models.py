@@ -2,14 +2,22 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-MAX_GRID = 32
+MAX_GRID = 69  # QR v11 (61) + 4-module quiet zone on each side
 MIN_GRID = 8
 DEFAULT_GRID = 16
 MIN_SIZE_MM = 96.0
-MAX_SIZE_MM = 250.0
-DEFAULT_SIZE_MM = 160.0
-MAX_THREADS = 10
+MAX_SIZE_MM = 1000.0
+DEFAULT_SIZE_MM = 250.0
+MM_PER_INCH = 25.4
+MAX_THREADS = 30
+DEFAULT_THREADS = 10
+MIN_THREADS = 1
 EMPTY = -1
+
+QR_MAX_VERSION = 11
+QR_QUIET_ZONE = 4
+QR_QUIET_MIN = 0
+QR_EC_LEVELS = ("L", "M", "Q", "H")
 
 FILL_BLOCK = "block"
 FILL_TATAMI = "tatami"
@@ -38,6 +46,26 @@ DEFAULT_PALETTE = [
     "#8B4513",
     "#F0F0F0",
     "#4A4A4A",
+    "#D94F70",
+    "#0B6E4F",
+    "#F4D35E",
+    "#3D348B",
+    "#E07A3D",
+    "#1B4965",
+    "#9B2226",
+    "#52B788",
+    "#577590",
+    "#BC6C25",
+    "#6A4C93",
+    "#2A9D8F",
+    "#E76F51",
+    "#264653",
+    "#B56576",
+    "#118AB2",
+    "#EF476F",
+    "#06D6A0",
+    "#FFD166",
+    "#073B4C",
 ]
 
 
@@ -68,6 +96,7 @@ class Project(BaseModel):
     # Which thread slot (0-based) supplies color for the optional grid outline needle.
     outline_slot: int = 0
     fill: str = FILL_BLOCK
+    max_threads: int = DEFAULT_THREADS
 
     @field_validator("size_mm")
     @classmethod
@@ -98,6 +127,13 @@ class Project(BaseModel):
             raise ValueError(f"grid must be between {MIN_GRID} and {MAX_GRID}")
         return value
 
+    @field_validator("max_threads")
+    @classmethod
+    def clamp_max_threads(cls, value: int) -> int:
+        if value < MIN_THREADS or value > MAX_THREADS:
+            raise ValueError(f"max_threads must be between {MIN_THREADS} and {MAX_THREADS}")
+        return value
+
     @model_validator(mode="after")
     def square_and_shaped(self) -> Project:
         if self.width != self.height:
@@ -108,6 +144,8 @@ class Project(BaseModel):
         for row in self.pixels:
             if len(row) != expected:
                 raise ValueError(f"pixels width must be {expected}")
+        if len(self.palette) > self.max_threads:
+            raise ValueError("palette has more slots than max_threads")
         if self.palette and self.outline_slot >= len(self.palette):
             raise ValueError("outline_slot out of range for palette")
         return self
@@ -121,15 +159,64 @@ class CropRequest(BaseModel):
     size: float = Field(gt=0)
 
 
+class QrRequest(BaseModel):
+    text: str = ""
+    version: int | None = None
+    error: str | None = None
+    name: str = "qr"
+    size_mm: float = DEFAULT_SIZE_MM
+    max_threads: int = DEFAULT_THREADS
+    quiet_zone: int = QR_QUIET_ZONE
+
+    @field_validator("text")
+    @classmethod
+    def strip_text(cls, value: str) -> str:
+        return (value or "").strip()
+
+    @field_validator("version")
+    @classmethod
+    def clamp_version(cls, value: int | None) -> int | None:
+        if value is None:
+            return None
+        if value < 1 or value > QR_MAX_VERSION:
+            raise ValueError(f"version must be 1–{QR_MAX_VERSION}")
+        return value
+
+    @field_validator("error")
+    @classmethod
+    def normalize_error(cls, value: str | None) -> str | None:
+        if value is None or not str(value).strip():
+            return None
+        v = str(value).strip().upper()
+        if v == "AUTO":
+            return None
+        if v not in QR_EC_LEVELS:
+            raise ValueError(f"error must be one of {', '.join(QR_EC_LEVELS)}")
+        return v
+
+    @field_validator("quiet_zone")
+    @classmethod
+    def clamp_quiet(cls, value: int) -> int:
+        if value < QR_QUIET_MIN or value > QR_QUIET_ZONE:
+            raise ValueError(f"quiet_zone must be {QR_QUIET_MIN}–{QR_QUIET_ZONE}")
+        return value
+
+
 def empty_pixels(n: int) -> list[list[int]]:
     return [[EMPTY for _ in range(n)] for _ in range(n)]
 
 
-def empty_project(name: str = "untitled", grid: int = DEFAULT_GRID) -> Project:
+def empty_project(
+    name: str = "untitled",
+    grid: int = DEFAULT_GRID,
+    max_threads: int = DEFAULT_THREADS,
+) -> Project:
     grid = max(MIN_GRID, min(MAX_GRID, grid))
+    max_threads = max(MIN_THREADS, min(MAX_THREADS, max_threads))
+    n_slots = max(MIN_THREADS, min(len(DEFAULT_PALETTE), max_threads, DEFAULT_THREADS))
     palette = [
         ThreadSlot(hex=color, name=f"Thread {i + 1}")
-        for i, color in enumerate(DEFAULT_PALETTE)
+        for i, color in enumerate(DEFAULT_PALETTE[:n_slots])
     ]
     return Project(
         name=name,
@@ -137,7 +224,22 @@ def empty_project(name: str = "untitled", grid: int = DEFAULT_GRID) -> Project:
         height=grid,
         palette=palette,
         pixels=empty_pixels(grid),
+        max_threads=max_threads,
     )
+
+
+def compact_unused_palette(
+    palette: list[ThreadSlot], pixels: list[list[int]]
+) -> tuple[list[ThreadSlot], list[list[int]]]:
+    """Drop unused slots and remap pixel indices. Keep one slot if the grid is empty."""
+    used = sorted(idx for idx in {i for row in pixels for i in row if i >= 0} if idx < len(palette))
+    if not used:
+        keep = palette[:1] or [ThreadSlot(hex=DEFAULT_PALETTE[0], name="Thread 1")]
+        return keep, [[EMPTY for _ in row] for row in pixels]
+    remap = {old: new for new, old in enumerate(used)}
+    new_palette = [palette[i] for i in used]
+    new_pixels = [[remap[v] if v in remap else EMPTY for v in row] for row in pixels]
+    return new_palette, new_pixels
 
 
 def cell_mm(project: Project) -> float:

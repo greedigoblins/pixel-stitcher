@@ -15,7 +15,6 @@
       <span class="brand-mark" aria-hidden="true"></span>
       <div>
         <h1>Pixel Stitcher</h1>
-        <p class="tag">Up to 32×32 · ≤10 threads · DST for Ricoma</p>
       </div>
     </div>
     <div class="top-actions">
@@ -25,18 +24,28 @@
       </label>
       <button type="button" id="btn-new" class="ghost">New</button>
       <button type="button" id="btn-upload" class="primary">Upload image</button>
+      <button type="button" id="btn-qr" class="ghost">QR code</button>
       <label class="ghost file-btn">
-        Load JSON
+        Load Project File
         <input id="load-json" type="file" accept=".json,application/json" hidden />
       </label>
+      <button type="button" id="btn-help" class="ghost">Help</button>
     </div>
   </header>
 
   <main class="layout">
     <aside class="panel threads-panel">
       <h2>Threads</h2>
-      <p class="hint">Needle order = slot order. Empty cells use Erase.</p>
+      <p class="hint">Needle 1 sews first. Drag or use the arrows to change order. Empty cells use Erase.</p>
       <div id="thread-list" class="thread-list"></div>
+      <div class="thread-actions">
+        <button type="button" id="btn-add-thread" class="ghost wide">Add colour</button>
+        <label class="field inline">
+          <span>Max colours</span>
+          <input id="max-threads" type="number" min="{{ min_threads }}" max="{{ max_threads }}" step="1" value="{{ default_threads }}" />
+        </label>
+        <p id="thread-max-hint" class="hint">Max colours allowed is currently {{ default_threads }}.</p>
+      </div>
       <button type="button" id="btn-erase" class="ghost wide" data-tool="erase">Erase (transparent)</button>
       <div class="outline-options">
         <label class="field inline check">
@@ -64,9 +73,13 @@
           <button type="button" id="grid-set" class="ghost">Set</button>
           <span id="grid-size-label" class="meta mono">{{ default_grid }}×{{ default_grid }}</span>
         </label>
-        <label class="field inline">
-          <span>Size mm</span>
+        <label class="field inline size-controls">
+          <span>Size</span>
           <input id="size-mm" type="number" min="{{ min_size }}" max="{{ max_size }}" step="1" value="{{ default_size }}" />
+          <select id="size-unit" aria-label="Size unit">
+            <option value="mm" selected>mm</option>
+            <option value="in">in</option>
+          </select>
         </label>
         <label class="field inline">
           <span>Fill</span>
@@ -122,7 +135,7 @@
       <div class="exports">
         <button type="button" id="btn-dst" class="primary wide">Download DST</button>
         <button type="button" id="btn-setup" class="ghost wide">Download setup PDF</button>
-        <button type="button" id="btn-json" class="ghost wide">Download JSON</button>
+        <button type="button" id="btn-json" class="ghost wide">Download Project File</button>
       </div>
     </aside>
   </main>
@@ -141,6 +154,10 @@
           <button type="button" id="crop-grid-inc" class="ghost icon-btn" title="Larger grid">+</button>
           <span id="crop-grid-label" class="meta mono">{{ default_grid }}×{{ default_grid }}</span>
         </label>
+        <label class="field inline">
+          <span>Max colours</span>
+          <input id="crop-max-threads" type="number" min="{{ min_threads }}" max="{{ max_threads }}" step="1" value="{{ default_threads }}" />
+        </label>
       </div>
       <div class="crop-stage">
         <canvas id="crop-canvas"></canvas>
@@ -152,7 +169,70 @@
     </form>
   </dialog>
 
+  <dialog id="qr-dialog" aria-labelledby="qr-title">
+    <form method="dialog" class="qr-form">
+      <header>
+        <h2 id="qr-title">QR code</h2>
+        <p class="hint">Smallest version that fits, then the highest error correction that still fits. Quiet zone defaults to 4.</p>
+      </header>
+      <label class="field">
+        <span>Text or URL</span>
+        <textarea id="qr-text" rows="3" placeholder="https://example.com" maxlength="1200"></textarea>
+      </label>
+      <div class="qr-options">
+        <label class="field inline">
+          <span>Version</span>
+          <select id="qr-version" aria-label="QR version">
+            <option value="auto" selected>Auto (smallest)</option>
+          </select>
+        </label>
+        <label class="field inline">
+          <span>Error correction</span>
+          <select id="qr-error" aria-label="QR error correction">
+            <option value="auto" selected>Auto (highest)</option>
+            <option value="L">L (~7%)</option>
+            <option value="M">M (~15%)</option>
+            <option value="Q">Q (~25%)</option>
+            <option value="H">H (~30%)</option>
+          </select>
+        </label>
+        <label class="field inline">
+          <span>Quiet zone</span>
+          <select id="qr-quiet" aria-label="QR quiet zone">
+            <option value="4" selected>4 (default)</option>
+            <option value="3">3</option>
+            <option value="2">2</option>
+            <option value="1">1</option>
+            <option value="0">0</option>
+          </select>
+        </label>
+      </div>
+      <p id="qr-meta" class="meta"></p>
+      <p id="qr-warning" class="warning" hidden></p>
+      <div class="qr-preview-wrap">
+        <canvas id="qr-preview" width="232" height="232" aria-label="QR preview"></canvas>
+      </div>
+      <footer class="crop-actions">
+        <button type="button" id="qr-cancel" class="ghost">Cancel</button>
+        <button type="button" id="qr-apply" class="primary">Use QR</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="sim-expand-dialog" aria-label="Stitch simulation"></dialog>
+
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <div class="help-shell">
+      <header class="help-header">
+        <h2 id="help-title">Help</h2>
+        <button type="button" id="help-close" class="ghost">Close</button>
+      </header>
+      <div class="help-layout">
+        <nav id="help-nav" class="help-nav" aria-label="Help topics"></nav>
+        <div id="help-body" class="help-body"></div>
+      </div>
+    </div>
+  </dialog>
 
   <script>
     window.PIXEL_STITCHER = {
@@ -162,6 +242,13 @@
       minGrid: {{ min_grid }},
       maxGrid: {{ max_grid }},
       defaultGrid: {{ default_grid }},
+      minThreads: {{ min_threads }},
+      maxThreads: {{ max_threads }},
+      defaultThreads: {{ default_threads }},
+      defaultPalette: {{ default_palette | tojson }},
+      mmPerInch: {{ mm_per_inch }},
+      qrMaxVersion: {{ qr_max_version }},
+      qrEcLevels: {{ qr_ec_levels | tojson }},
       accessTokenRequired: {{ access_token_required | tojson }},
       publicMode: {{ public_mode | tojson }},
     };

@@ -4,7 +4,7 @@ Context for coding agents working in this repo. Prefer this over re-exploring fr
 
 ## What this is
 
-Local (optionally public) FastAPI app that turns **pixel art → Tajima DST** for a **Ricoma PV1501** (15-needle). UI paints/imports a square grid, assigns up to **10 thread colors**, exports DST + operator setup PDF + `.pixel.json`.
+Local (optionally public) FastAPI app that turns **pixel art → Tajima DST** for a **Ricoma PV1501** (15-needle). UI paints/imports a square grid, assigns up to **30 thread colors** (default cap 10), exports DST + operator setup PDF + `.pixel.json`.
 
 Target machine: multi-needle; DST stores stitch deltas + color-change stops, **not** RGB. Setup PDF is the color authority.
 
@@ -26,7 +26,8 @@ app/
   config.py          # Env: PIXEL_STITCHER_ENV, ALLOWED_HOSTS, ACCESS_TOKEN, limits
   security.py        # Headers, body size, rate limit, token middleware
   models.py          # Project, ThreadSlot, grid/size constants, outline helpers
-  image_pipeline.py  # Crop, quantize ≤10 colors, flat PNG preview
+  image_pipeline.py  # Crop, quantize ≤ max_threads, flat PNG preview
+  qr.py              # QR → Project (v1–11, quiet zone)
   stitch_engine.py   # Pixels → EmbPattern (fills + optional outline)
   export.py          # DST, stats, stitch-path JSON for sim
   setup_sheet.py     # Operator PDF (Pillow)
@@ -36,17 +37,19 @@ templates/index.html
 
 ## Hard product limits
 
-- Grid: square only, **8–32** (`MIN_GRID` / `MAX_GRID`), default 16
-- Size: **96–250 mm** total; cell size = `size_mm / width`
-- Threads: **≤10** palette slots; pixels use palette index or `-1` (transparent / no stitch)
+- Grid: square only, **8–69** (`MIN_GRID` / `MAX_GRID`), default 16. 69 is QR v11 (61) plus a 4-module quiet zone on each side
+- Size: **96–1000 mm** total, default **250 mm**; cell size = `size_mm / width`. UI may show inches; stored as mm
+- Threads: **≤30** palette slots (`MAX_THREADS`), default cap **10** (`DEFAULT_THREADS`); pixels use palette index or `-1` (transparent / no stitch). After image import, unused slots are dropped
 - Outline: optional last needle; color from `outline_slot` (0-based palette index), **not** a free hex
 - Fill: tatami-ish filled squares; transparent cells unstitched
+- QR: versions **1–11**, auto = smallest version then highest EC that still fits; always include 4-module quiet zone
 
 ## Key model fields (`Project`)
 
 - `pixels[y][x]` → palette index or `-1`
 - `palette[]` → `{hex, name}` (needle order for used colors = sorted unique indices as machine stops 1…N)
 - `outline_grid`, `outline_slot` — outline is always an **extra COLOR_CHANGE stop** at the end (reuse a fill color still needs that physical needle loaded again)
+- `max_threads` — import/add-colour cap (1–30), default 10
 - Helpers: `outline_hex(project)`, `outline_thread_name(project)`, `cell_mm(project)`
 - Legacy `.pixel.json` may have `outline_hex`; frontend migrates to `outline_slot`. Backend ignores unknown extras.
 
@@ -73,7 +76,8 @@ templates/index.html
 | --- | --- | --- |
 | GET | `/` | UI |
 | GET | `/api/new?grid=` | Blank project |
-| POST | `/api/from-image` | multipart + crop form fields |
+| POST | `/api/from-image` | multipart + crop form fields + `max_threads` |
+| POST | `/api/from-qr` | JSON: text, optional version/error |
 | POST | `/api/preview.png` | Flat preview |
 | POST | `/api/stats` | Needles + stitch count |
 | POST | `/api/stitches` | Sim path |

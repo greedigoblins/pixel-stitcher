@@ -2,7 +2,7 @@
   const EMPTY = -1;
   const cfg = window.PIXEL_STITCHER;
 
-  /** @type {{name:string,width:number,height:number,size_mm:number,fill:string,palette:Array<{hex:string,name:string}>,pixels:number[][]}} */
+  /** @type {{name:string,width:number,height:number,size_mm:number,fill:string,max_threads:number,palette:Array<{hex:string,name:string}>,pixels:number[][]}} */
   let project = null;
   let selectedThread = 0;
   let eraseMode = false;
@@ -20,6 +20,10 @@
   const previewImg = document.getElementById("preview");
   const threadList = document.getElementById("thread-list");
   const sizeInput = document.getElementById("size-mm");
+  const sizeUnitSelect = document.getElementById("size-unit");
+  const maxThreadsInput = document.getElementById("max-threads");
+  const threadMaxHint = document.getElementById("thread-max-hint");
+  const addThreadBtn = document.getElementById("btn-add-thread");
   const gridSizeInput = document.getElementById("grid-size");
   const gridSizeLabel = document.getElementById("grid-size-label");
   const cellMm = document.getElementById("cell-mm");
@@ -59,12 +63,28 @@
   const cropCtx = cropCanvas.getContext("2d");
   const cropGridInput = document.getElementById("crop-grid-size");
   const cropGridLabel = document.getElementById("crop-grid-label");
+  const cropMaxThreads = document.getElementById("crop-max-threads");
+
+  const qrDialog = document.getElementById("qr-dialog");
+  const qrText = document.getElementById("qr-text");
+  const qrVersion = document.getElementById("qr-version");
+  const qrError = document.getElementById("qr-error");
+  const qrQuiet = document.getElementById("qr-quiet");
+  const qrMeta = document.getElementById("qr-meta");
+  const qrWarning = document.getElementById("qr-warning");
+  const qrPreview = document.getElementById("qr-preview");
+  const qrPreviewCtx = qrPreview.getContext("2d");
+  let qrPending = null;
+  let qrTimer = null;
 
   let cropImage = null;
   let cropFile = null;
   let cropState = { x: 0, y: 0, size: 100, dragging: false, lastX: 0, lastY: 0 };
 
   const TOKEN_KEY = "pixelStitcherAccessToken";
+  const UNIT_KEY = "pixelStitcherUnit";
+  const MM_PER_IN = cfg.mmPerInch || 25.4;
+  let sizeUnit = localStorage.getItem(UNIT_KEY) === "in" ? "in" : "mm";
 
   function getAccessToken() {
     if (!cfg.accessTokenRequired) return "";
@@ -101,9 +121,160 @@
 
   const FILLS = ["block", "tatami", "satin", "long", "dxp"];
 
+  /** Add a section `{id, title, intro?, entries:[{name, body}]}` to grow help later. */
+  const HELP = [
+    {
+      id: "stitch-fills",
+      title: "Stitch fills",
+      intro:
+        "Fill is how each painted pixel is sewn. The DST, stitch simulation, and setup sheet all use the same choice.",
+      entries: [
+        {
+          name: "Block (default)",
+          body: "Same-color pixels in a row are merged into one strip and filled with dense parallel stitches (about 1.2 mm long). Quick to sew, but a run of pixels reads as one bar instead of separate squares.",
+        },
+        {
+          name: "Tatami",
+          body: "The same merged-strip fill as Block, with stitch points offset (brick/stagger) on alternate rows so the surface looks like classic tatami.",
+        },
+        {
+          name: "Satin",
+          body: "Each pixel is its own square. Dense horizontal stitches, each one pull from the left edge to the right edge of that pixel.",
+        },
+        {
+          name: "Long stitch",
+          body: "Like satin, but sparse (about 1.2 mm between rows). Each stitch is still one pull across the pixel.",
+        },
+        {
+          name: "DXP",
+          body: "Double expression pixels: two diagonal hatches per square (including the long corner-to-corner). Same-color islands are path-planned to cut jumps. If the needle is not already on the next square’s edge, it walks the grooves between pixels and tacks the corners. Separate islands of the same color still trim when the hop is long.",
+        },
+      ],
+    },
+    {
+      id: "size-units",
+      title: "Size and units",
+      intro:
+        "The hoop size is stored in millimetres. Switch the size field to inches if you prefer; it is converted to mm before stitching.",
+      entries: [
+        {
+          name: "Default 250 mm",
+          body: "New designs start at 250 mm (about 9.84 in) square. You can go from 96 mm up to 1000 mm. Cell size is hoop size ÷ grid.",
+        },
+        {
+          name: "Grid",
+          body: "Square grids from 8×8 to 69×69. Version 11 QR codes need 69×69 once the quiet zone is included.",
+        },
+      ],
+    },
+    {
+      id: "threads",
+      title: "Threads",
+      intro:
+        "Palette slots are machine needles. Unused slots are dropped after image import so only colours that appear on the grid stay in the list.",
+      entries: [
+        {
+          name: "Max colours",
+          body: "Default is 10. The hard cap is 30. Set the max when importing an image, or change it in the Threads panel, then use Add colour.",
+        },
+        {
+          name: "Needle order",
+          body: "Slot 1 sews first, last slot sews last. Drag the handle or use the arrows. Put outlines at the bottom of the list so they stitch on top of fills.",
+        },
+        {
+          name: "Remove colour",
+          body: "The × on a needle drops that slot. Cells painted with it become transparent. You must keep at least one colour.",
+        },
+        {
+          name: "Outline needle",
+          body: "The optional pixel-grid outline is an extra colour change at the end. It reuses a fill colour but still needs that thread loaded on a separate needle.",
+        },
+      ],
+    },
+    {
+      id: "qr-codes",
+      title: "QR codes",
+      intro:
+        "QR mode builds a two-colour pixel grid (dark modules + light quiet zone) ready to stitch. Auto picks the smallest version that fits, then the highest error correction that still fits that version.",
+      entries: [
+        {
+          name: "Versions 1–11",
+          body: "Version 1 is 21×21 modules; version 11 is 61×61. Quiet zone (0–4, default 4) is added around the modules. Under 4 may not scan.",
+        },
+        {
+          name: "Overrides",
+          body: "You can lock a version and/or error level (L, M, Q, H). If the text cannot fit, you will get an error instead of a larger QR than version 11.",
+        },
+        {
+          name: "Scanning",
+          body: "Keep dark and light contrast high. Satin or DXP fills keep each module as its own square; Block may merge a run of modules into one bar.",
+        },
+      ],
+    },
+  ];
+
   function clampFill(value) {
     const v = (value || "block").toLowerCase();
     return FILLS.includes(v) ? v : "block";
+  }
+
+  function clampMaxThreads(value, paletteLen) {
+    let n = Number(value);
+    if (Number.isNaN(n)) n = cfg.defaultThreads;
+    n = Math.min(cfg.maxThreads, Math.max(cfg.minThreads, Math.round(n)));
+    const used = paletteLen ?? project?.palette?.length ?? 0;
+    return Math.max(n, used);
+  }
+
+  function mmToDisplay(mm) {
+    if (sizeUnit === "in") return Math.round((mm / MM_PER_IN) * 100) / 100;
+    return Math.round(Number(mm) * 10) / 10;
+  }
+
+  function displayToMm(value) {
+    const n = Number(value);
+    if (Number.isNaN(n)) return cfg.defaultSize;
+    return sizeUnit === "in" ? n * MM_PER_IN : n;
+  }
+
+  function clampSizeMm(mm) {
+    return Math.min(cfg.maxSize, Math.max(cfg.minSize, mm));
+  }
+
+  function formatSize(mm) {
+    return sizeUnit === "in" ? `${mmToDisplay(mm)} in` : `${Math.round(mm)} mm`;
+  }
+
+  function formatCell(mmPerPx) {
+    if (sizeUnit === "in") return `${(mmPerPx / MM_PER_IN).toFixed(3)} in / pixel`;
+    return `${mmPerPx.toFixed(2)} mm / pixel`;
+  }
+
+  function syncSizeBounds() {
+    if (sizeUnit === "in") {
+      sizeInput.min = (cfg.minSize / MM_PER_IN).toFixed(2);
+      sizeInput.max = (cfg.maxSize / MM_PER_IN).toFixed(2);
+      sizeInput.step = "0.05";
+    } else {
+      sizeInput.min = String(cfg.minSize);
+      sizeInput.max = String(cfg.maxSize);
+      sizeInput.step = "1";
+    }
+    sizeUnitSelect.value = sizeUnit;
+  }
+
+  function syncSizeControl() {
+    syncSizeBounds();
+    const mm = project ? project.size_mm : cfg.defaultSize;
+    sizeInput.value = String(mmToDisplay(mm));
+  }
+
+  function syncThreadCap() {
+    if (!project) return;
+    project.max_threads = clampMaxThreads(project.max_threads, project.palette.length);
+    maxThreadsInput.value = String(project.max_threads);
+    threadMaxHint.textContent = `Max colours allowed is currently ${project.max_threads}.`;
+    addThreadBtn.disabled = project.palette.length >= project.max_threads;
   }
 
   function syncFillControl() {
@@ -145,7 +316,8 @@
     selectedThread = 0;
     eraseMode = false;
     nameInput.value = project.name;
-    sizeInput.value = String(project.size_mm);
+    if (project.max_threads == null) project.max_threads = cfg.defaultThreads;
+    syncSizeControl();
     gridSizeInput.value = String(project.width);
     if (project.outline_slot == null) project.outline_slot = 0;
     warningEl.hidden = true;
@@ -203,17 +375,17 @@
 
   function syncNameSize() {
     project.name = nameInput.value.trim() || "untitled";
-    let size = Number(sizeInput.value);
-    if (Number.isNaN(size)) size = cfg.defaultSize;
-    size = Math.min(cfg.maxSize, Math.max(cfg.minSize, size));
-    sizeInput.value = String(size);
+    let size = clampSizeMm(displayToMm(sizeInput.value));
+    sizeInput.value = String(mmToDisplay(size));
     project.size_mm = size;
     project.outline_grid = !!outlineGrid.checked;
     project.outline_slot = clampOutlineSlot(outlineSlot.value);
     project.fill = clampFill(fillSelect.value);
+    project.max_threads = clampMaxThreads(maxThreadsInput.value, project.palette.length);
     const n = gridN();
-    cellMm.textContent = `${(size / n).toFixed(2)} mm / pixel`;
+    cellMm.textContent = formatCell(size / n);
     syncGridLabel();
+    syncThreadCap();
   }
 
   function clampOutlineSlot(value, paletteLen) {
@@ -287,6 +459,20 @@
       row.className = "thread-row" + (!eraseMode && selectedThread === i ? " selected" : "");
       row.dataset.index = String(i);
 
+      const grip = document.createElement("span");
+      grip.className = "thread-grip";
+      grip.draggable = true;
+      grip.title = "Drag to reorder";
+      grip.setAttribute("aria-label", `Drag needle ${i + 1}`);
+      grip.textContent = "⋮⋮";
+      grip.addEventListener("click", (e) => e.stopPropagation());
+      grip.addEventListener("dragstart", (e) => {
+        e.dataTransfer.setData("text/plain", String(i));
+        e.dataTransfer.effectAllowed = "move";
+        row.classList.add("dragging");
+      });
+      grip.addEventListener("dragend", clearThreadDropMarks);
+
       const needle = document.createElement("span");
       needle.className = "needle";
       needle.textContent = String(i + 1);
@@ -314,7 +500,62 @@
         schedulePreview();
       });
 
-      row.append(needle, color, name);
+      row.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        const before = e.clientY < row.getBoundingClientRect().top + row.offsetHeight / 2;
+        row.classList.toggle("drop-before", before);
+        row.classList.toggle("drop-after", !before);
+      });
+      row.addEventListener("dragleave", () => {
+        row.classList.remove("drop-before", "drop-after");
+      });
+      row.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const from = Number(e.dataTransfer.getData("text/plain"));
+        const before = e.clientY < row.getBoundingClientRect().top + row.offsetHeight / 2;
+        let to = before ? i : i + 1;
+        if (from < to) to -= 1;
+        moveThread(from, to);
+      });
+
+      row.append(grip, needle, color, name);
+      if (project.palette.length > 1) {
+        const movers = document.createElement("span");
+        movers.className = "thread-move";
+        const up = document.createElement("button");
+        up.type = "button";
+        up.className = "ghost icon-btn thread-nudge";
+        up.title = "Move up (sew earlier)";
+        up.textContent = "▲";
+        up.disabled = i === 0;
+        up.addEventListener("click", (e) => {
+          e.stopPropagation();
+          moveThread(i, i - 1);
+        });
+        const down = document.createElement("button");
+        down.type = "button";
+        down.className = "ghost icon-btn thread-nudge";
+        down.title = "Move down (sew later)";
+        down.textContent = "▼";
+        down.disabled = i === project.palette.length - 1;
+        down.addEventListener("click", (e) => {
+          e.stopPropagation();
+          moveThread(i, i + 1);
+        });
+        movers.append(up, down);
+
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "ghost icon-btn thread-remove";
+        del.title = `Remove needle ${i + 1}`;
+        del.setAttribute("aria-label", `Remove needle ${i + 1}`);
+        del.textContent = "×";
+        del.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeThread(i);
+        });
+        row.append(movers, del);
+      }
       row.addEventListener("click", () => {
         selectedThread = i;
         eraseMode = false;
@@ -324,7 +565,71 @@
       threadList.appendChild(row);
     });
     eraseBtn.classList.toggle("active", eraseMode);
+    syncThreadCap();
     renderOutlineSlotOptions();
+  }
+
+  function clearThreadDropMarks() {
+    threadList.querySelectorAll(".thread-row").forEach((el) => {
+      el.classList.remove("dragging", "drop-before", "drop-after");
+    });
+  }
+
+  function moveThread(from, to) {
+    if (!project) return;
+    const n = project.palette.length;
+    if (from === to || from < 0 || to < 0 || from >= n || to >= n) {
+      clearThreadDropMarks();
+      return;
+    }
+    const order = project.palette.map((_, i) => i);
+    const [moved] = order.splice(from, 1);
+    order.splice(to, 0, moved);
+    const remap = Array(n);
+    order.forEach((oldPos, newPos) => {
+      remap[oldPos] = newPos;
+    });
+    const [slot] = project.palette.splice(from, 1);
+    project.palette.splice(to, 0, slot);
+    project.pixels = project.pixels.map((row) =>
+      row.map((v) => (v < 0 ? v : remap[v]))
+    );
+    project.outline_slot = remap[project.outline_slot] ?? 0;
+    selectedThread = remap[selectedThread] ?? 0;
+    clearHistory();
+    renderThreads();
+    drawGrid();
+    schedulePreview();
+  }
+
+  function addThread() {
+    if (!project) return;
+    project.max_threads = clampMaxThreads(project.max_threads, project.palette.length);
+    if (project.palette.length >= project.max_threads) return;
+    const i = project.palette.length;
+    const hex = (cfg.defaultPalette && cfg.defaultPalette[i]) || "#888888";
+    project.palette.push({ hex, name: `Thread ${i + 1}` });
+    selectedThread = i;
+    eraseMode = false;
+    renderThreads();
+    schedulePreview();
+  }
+
+  function removeThread(index) {
+    if (!project || project.palette.length <= 1) return;
+    if (index < 0 || index >= project.palette.length) return;
+    project.palette.splice(index, 1);
+    project.pixels = project.pixels.map((row) =>
+      row.map((v) => (v === index ? EMPTY : v > index ? v - 1 : v))
+    );
+    if (project.outline_slot === index) project.outline_slot = 0;
+    else if (project.outline_slot > index) project.outline_slot -= 1;
+    if (selectedThread === index) selectedThread = Math.min(index, project.palette.length - 1);
+    else if (selectedThread > index) selectedThread -= 1;
+    clearHistory();
+    renderThreads();
+    drawGrid();
+    schedulePreview();
   }
 
   function cellFromEvent(ev) {
@@ -638,7 +943,7 @@
       )
       .join("");
     setupTable.innerHTML = `<table><thead><tr><th>#</th><th>Thread</th><th>Hex</th><th>Px</th></tr></thead><tbody>${rows}</tbody></table>`;
-    statsEl.textContent = `${stats.stitch_count.toLocaleString()} stitches · ${stats.size_mm} mm · ${stats.cell_mm.toFixed(2)} mm/px · ${gridN()}×${gridN()}`;
+    statsEl.textContent = `${stats.stitch_count.toLocaleString()} stitches · ${formatSize(stats.size_mm)} · ${formatCell(stats.cell_mm)} · ${gridN()}×${gridN()}`;
   }
 
   function escapeHtml(s) {
@@ -702,6 +1007,9 @@
       clampCrop();
       // Seed import grid from current editor size, then allow changing on this screen
       setCropGridValue(gridSizeInput.value || cfg.defaultGrid, { redraw: false });
+      cropMaxThreads.value = String(
+        clampMaxThreads(project?.max_threads ?? cfg.defaultThreads, 0)
+      );
       drawCrop();
       cropDialog.showModal();
       URL.revokeObjectURL(url);
@@ -837,6 +1145,7 @@
     fd.append("y", String(cropState.y));
     fd.append("size", String(cropState.size));
     fd.append("grid", String(n));
+    fd.append("max_threads", String(clampMaxThreads(cropMaxThreads.value, 0)));
     fd.append(
       "name",
       nameInput.value.trim() || cropFile.name.replace(/\.[^.]+$/, "") || "untitled"
@@ -852,7 +1161,11 @@
     const keepOutlineSlot = clampOutlineSlot(outlineSlot.value);
     const keepFill = clampFill(fillSelect.value);
     project = data.project;
-    project.size_mm = Number(sizeInput.value) || cfg.defaultSize;
+    project.size_mm = clampSizeMm(displayToMm(sizeInput.value));
+    project.max_threads = clampMaxThreads(
+      project.max_threads ?? cropMaxThreads.value,
+      project.palette.length
+    );
     project.outline_grid = keepOutline;
     project.outline_slot = keepOutlineSlot;
     project.fill = keepFill;
@@ -869,6 +1182,7 @@
     eraseMode = false;
     cropDialog.close();
     clearHistory();
+    syncSizeControl();
     syncGridLabel();
     syncFillControl();
     syncOutlineControls();
@@ -948,6 +1262,19 @@
   });
 
   sizeInput.addEventListener("change", schedulePreview);
+  sizeUnitSelect.addEventListener("change", () => {
+    const mm = project ? project.size_mm : cfg.defaultSize;
+    sizeUnit = sizeUnitSelect.value === "in" ? "in" : "mm";
+    localStorage.setItem(UNIT_KEY, sizeUnit);
+    project.size_mm = mm;
+    syncSizeControl();
+    schedulePreview();
+  });
+  addThreadBtn.addEventListener("click", addThread);
+  maxThreadsInput.addEventListener("change", () => {
+    project.max_threads = clampMaxThreads(maxThreadsInput.value, project.palette.length);
+    syncThreadCap();
+  });
   fillSelect.addEventListener("change", schedulePreview);
   nameInput.addEventListener("change", () => {
     project.name = nameInput.value.trim() || "untitled";
@@ -972,6 +1299,136 @@
     input.click();
   });
 
+  (function initQrVersions() {
+    for (let v = 1; v <= (cfg.qrMaxVersion || 11); v += 1) {
+      const opt = document.createElement("option");
+      const modules = 21 + 4 * (v - 1);
+      opt.value = String(v);
+      opt.textContent = `${v} (${modules}×${modules})`;
+      qrVersion.appendChild(opt);
+    }
+  })();
+
+  function drawQrPreview(proj) {
+    const n = proj.width;
+    const css = 232;
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    qrPreview.width = Math.round(css * dpr);
+    qrPreview.height = Math.round(css * dpr);
+    qrPreview.style.width = `${css}px`;
+    qrPreview.style.height = `${css}px`;
+    qrPreviewCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const s = css / n;
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const idx = proj.pixels[y][x];
+        qrPreviewCtx.fillStyle = proj.palette[idx]?.hex || "#F5E6C8";
+        qrPreviewCtx.fillRect(x * s, y * s, s, s);
+      }
+    }
+  }
+
+  async function previewQr() {
+    const text = qrText.value.trim();
+    qrPending = null;
+    if (!text) {
+      qrMeta.textContent = "";
+      qrWarning.hidden = true;
+      qrPreviewCtx.setTransform(1, 0, 0, 1, 0, 0);
+      qrPreviewCtx.clearRect(0, 0, qrPreview.width, qrPreview.height);
+      return;
+    }
+    const body = {
+      text,
+      version: qrVersion.value === "auto" ? null : Number(qrVersion.value),
+      error: qrError.value === "auto" ? null : qrError.value,
+      quiet_zone: Number(qrQuiet.value),
+      name: nameInput.value.trim() || "qr",
+      size_mm: project?.size_mm ?? cfg.defaultSize,
+      max_threads: Math.max(2, project?.max_threads ?? cfg.defaultThreads),
+    };
+    const res = await apiFetch("/api/from-qr", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      qrWarning.textContent = err.detail || "Could not build QR code";
+      qrWarning.hidden = false;
+      qrMeta.textContent = "";
+      return;
+    }
+    const data = await res.json();
+    qrPending = data;
+    const qz = data.quiet_zone;
+    qrMeta.textContent = `Version ${data.version} · ${data.error} · ${data.grid}×${data.grid} grid · quiet zone ${qz}`;
+    if (data.warning) {
+      qrWarning.textContent = data.warning;
+      qrWarning.hidden = false;
+    } else {
+      qrWarning.hidden = true;
+    }
+    drawQrPreview(data.project);
+  }
+
+  function scheduleQrPreview() {
+    clearTimeout(qrTimer);
+    qrTimer = setTimeout(previewQr, 280);
+  }
+
+  function applyQr() {
+    if (!qrPending?.project) {
+      previewQr().then(() => {
+        if (qrPending?.project) applyQr();
+      });
+      return;
+    }
+    const keepOutline = outlineGrid.checked;
+    const keepOutlineSlot = clampOutlineSlot(outlineSlot.value);
+    const keepFill = clampFill(fillSelect.value);
+    const keepSize = project?.size_mm ?? cfg.defaultSize;
+    project = qrPending.project;
+    project.size_mm = clampSizeMm(keepSize);
+    project.outline_grid = keepOutline;
+    project.outline_slot = Math.min(keepOutlineSlot, project.palette.length - 1);
+    project.fill = keepFill;
+    nameInput.value = project.name;
+    gridSizeInput.value = String(project.width);
+    if (qrPending.warning) {
+      warningEl.textContent = qrPending.warning;
+      warningEl.hidden = false;
+    } else {
+      warningEl.hidden = true;
+    }
+    selectedThread = 0;
+    eraseMode = false;
+    qrDialog.close();
+    clearHistory();
+    syncSizeControl();
+    syncGridLabel();
+    syncFillControl();
+    syncOutlineControls();
+    renderThreads();
+    drawGrid();
+    schedulePreview();
+  }
+
+  document.getElementById("btn-qr").addEventListener("click", () => {
+    qrDialog.showModal();
+    if (qrText.value.trim()) previewQr();
+    else qrText.focus();
+  });
+  document.getElementById("qr-cancel").addEventListener("click", () => qrDialog.close());
+  document.getElementById("qr-apply").addEventListener("click", applyQr);
+  qrText.addEventListener("input", scheduleQrPreview);
+  qrVersion.addEventListener("change", previewQr);
+  qrError.addEventListener("change", previewQr);
+  qrQuiet.addEventListener("change", previewQr);
+  qrDialog.addEventListener("click", (ev) => {
+    if (ev.target === qrDialog) qrDialog.close();
+  });
+
   document.getElementById("load-json").addEventListener("change", async (ev) => {
     const file = ev.target.files?.[0];
     if (!file) return;
@@ -983,8 +1440,11 @@
       if (!project.width) project.width = project.pixels.length;
       if (!project.height) project.height = project.pixels.length;
       migrateOutlineFromLegacy(project);
+      if (project.max_threads == null) {
+        project.max_threads = Math.max(cfg.defaultThreads, project.palette.length);
+      }
       nameInput.value = project.name || "untitled";
-      sizeInput.value = String(project.size_mm || cfg.defaultSize);
+      syncSizeControl();
       gridSizeInput.value = String(project.width);
       warningEl.hidden = true;
       clearHistory();
@@ -1061,6 +1521,53 @@
 
   document.getElementById("crop-cancel").addEventListener("click", () => cropDialog.close());
   document.getElementById("crop-apply").addEventListener("click", applyCrop);
+
+  const helpDialog = document.getElementById("help-dialog");
+  const helpNav = document.getElementById("help-nav");
+  const helpBody = document.getElementById("help-body");
+
+  function renderHelp() {
+    helpNav.innerHTML = "";
+    helpBody.innerHTML = "";
+    HELP.forEach((section) => {
+      const link = document.createElement("a");
+      link.href = `#help-${section.id}`;
+      link.textContent = section.title;
+      helpNav.appendChild(link);
+
+      const wrap = document.createElement("section");
+      wrap.id = `help-${section.id}`;
+      const h = document.createElement("h3");
+      h.textContent = section.title;
+      wrap.appendChild(h);
+      if (section.intro) {
+        const intro = document.createElement("p");
+        intro.className = "hint";
+        intro.textContent = section.intro;
+        wrap.appendChild(intro);
+      }
+      (section.entries || []).forEach((entry) => {
+        const name = document.createElement("h4");
+        name.textContent = entry.name;
+        wrap.appendChild(name);
+        const body = document.createElement("p");
+        body.textContent = entry.body;
+        wrap.appendChild(body);
+      });
+      helpBody.appendChild(wrap);
+    });
+  }
+
+  renderHelp();
+  document.getElementById("btn-help").addEventListener("click", () => {
+    helpDialog.showModal();
+  });
+  document.getElementById("help-close").addEventListener("click", () => {
+    helpDialog.close();
+  });
+  helpDialog.addEventListener("click", (ev) => {
+    if (ev.target === helpDialog) helpDialog.close();
+  });
 
   loadNew();
 })();

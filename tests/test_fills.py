@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pyembroidery import STITCH, TRIM
 
 from app.models import FILL_BLOCK, FILL_DXP, FILL_LONG, FILL_SATIN, FILL_TATAMI, empty_project
-from app.stitch_engine import MM, build_pattern, cell_mm
+from app.stitch_engine import MM, build_pattern, cell_mm, _grid_bfs, _island_grid
 
 
 def _blob(fill: str, cells: list[tuple[int, int]], grid: int = 8):
@@ -59,6 +59,23 @@ def main() -> None:
     assert TRIM not in _cmds(pat)
     cell = cell_mm(diag)
     assert _max_stitch_mm(pat) > cell * 1.2, _max_stitch_mm(pat)
+
+    # Two far islands of the same color: trim between them.
+    far = _blob(FILL_DXP, [(0, 0), (7, 7)])
+    pat, _ = build_pattern(far)
+    assert TRIM in _cmds(pat)
+
+    # A one-pixel peninsula stays one island (no trim).
+    hook = _blob(FILL_DXP, [(0, 0), (1, 0), (2, 0), (2, 1)])
+    pat, _ = build_pattern(hook)
+    assert TRIM not in _cmds(pat)
+
+    # Groove travel: only 4-way steps on the island grid (no diagonal pulls).
+    adj = _island_grid({(0, 0), (1, 1)})
+    path = _grid_bfs((0, 0), (2, 2), adj)
+    assert path
+    for a, b in zip(path, path[1:]):
+        assert abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1, (a, b)
 
     # Default fill is block (legacy JSON).
     legacy = empty_project(grid=8)
