@@ -6,6 +6,9 @@ Pixel Stitcher is a local web app that converts a pixel grid (up to **69×69**, 
 
 Paint on a grid, import an image through a square crop, preview the flat design, simulate the stitch path, then download DST plus an operator setup PDF for threading needles.
 
+![image editor](readme_assets/images_edit.jpeg)
+![qr editor](readme_assets/qr_edit.jpeg)
+
 ---
 
 ## Features
@@ -97,6 +100,8 @@ static/               # Editor JS + CSS
 templates/            # index.html
 run.sh                # Local server (127.0.0.1)
 run-public.sh         # Internet-facing helper
+Dockerfile            # Public image
+docker-compose.yml
 requirements.txt
 ```
 
@@ -125,6 +130,28 @@ Useful env vars:
 | `FORCE_HTTPS` | `false` | Redirect HTTP→HTTPS (usually leave to the proxy) |
 
 This is still a small app — not a multi-tenant SaaS. Prefer a reverse proxy, keep `ACCESS_TOKEN` on, and do not expose docs (`ENABLE_DOCS=false` in public mode).
+
+### Docker
+
+The image starts in public mode (`PIXEL_STITCHER_ENV=public`). Put TLS on Caddy/nginx in front.
+
+```bash
+docker build -t pixel-stitcher .
+docker run --rm -p 8000:8000 \
+  -e ALLOWED_HOSTS=stitch.example.com \
+  -e ACCESS_TOKEN="$(openssl rand -hex 16)" \
+  pixel-stitcher
+```
+
+Or:
+
+```bash
+export ALLOWED_HOSTS=stitch.example.com
+export ACCESS_TOKEN="$(openssl rand -hex 16)"
+docker compose up --build -d
+```
+
+Unset `ALLOWED_HOSTS` only accepts `localhost` / `127.0.0.1`. Unset `ACCESS_TOKEN` leaves `/api/*` open to anyone who can reach the container.
 
 ---
 

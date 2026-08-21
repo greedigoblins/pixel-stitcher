@@ -1,0 +1,12 @@
+services:
+  pixel-stitcher:
+    build: .
+    image: pixel-stitcher:latest
+    ports:
+      - "8000:8000"
+    environment:
+      PIXEL_STITCHER_ENV: public
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      ACCESS_TOKEN: ${ACCESS_TOKEN:-}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
+    restart: unless-stopped

@@ -14,7 +14,7 @@ Target machine: multi-needle; DST stores stitch deltas + color-change stops, **n
 | --- | --- |
 | Backend | Python 3.10+, FastAPI, Pillow, pyembroidery, Pydantic v2, Jinja2 |
 | Frontend | Vanilla JS + Canvas (`static/app.js`), CSS, `templates/index.html` |
-| Run | `./run.sh` (local `127.0.0.1`), `./run-public.sh` (internet hardening) |
+| Run | `./run.sh` (local `127.0.0.1`), `./run-public.sh` (internet hardening), `docker compose up` (public image) |
 
 No React, no DB, no auth beyond optional shared `ACCESS_TOKEN`.
 
@@ -109,4 +109,4 @@ Always available via env: upload/JSON size caps, image edge/pixel caps, optional
 .venv/bin/python -c "from app.models import empty_project; from app.export import export_dst; p=empty_project(8); p.pixels[0][0]=0; print(len(export_dst(p)))"
 ```
 
-For public checks: set `ACCESS_TOKEN` / `ALLOWED_HOSTS` and use `./run-public.sh`.
+For public checks: set `ACCESS_TOKEN` / `ALLOWED_HOSTS` and use `./run-public.sh` or `docker compose up`.

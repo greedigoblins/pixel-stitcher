@@ -1,0 +1,15 @@
+.venv/
+.git/
+__pycache__/
+*.pyc
+.DS_Store
+*.dst
+*.pixel.json
+*-setup.pdf
+readme_assets/
+tests/
+*.md
+.cursor/
+AGENTS.md
+run.sh
+run-public.sh
